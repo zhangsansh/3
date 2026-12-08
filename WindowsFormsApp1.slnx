@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="Entity/Entity.csproj" Id="b531c200-941c-46b1-ba4e-56a603a395de" />
+  <Project Path="Helper/Helper.csproj" Id="e10b20cc-d1a5-46d0-8d73-96e6826f5267" />
+  <Project Path="WindowsFormsApp1/WindowsFormsApp1.csproj" Id="722feec2-d5ae-44b4-a272-0b0297e0c849" />
+</Solution>

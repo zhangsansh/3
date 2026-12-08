@@ -1,0 +1,2170 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Printing;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Forms;
+using System.Xml.Linq;
+using Microsoft.Win32;
+
+namespace WindowsFormsApp1
+{
+    /// <summary>
+    /// 简介 / 资料中心页面：
+    /// 左侧（Panel1）列出 File 目录中的文档与图片，点击即可在右侧（Panel2）查看；
+    /// 顶部工具栏（ToolPanel）提供打印、查看、文本处理等图像按钮；
+    /// 左侧「项目简介」按钮可在右侧查看项目简介、功能清单、版本记录与支持的功能。
+    /// </summary>
+    public partial class IntroductionPageUC : UserControl
+    {
+        #region 配色与常量
+
+        private const string DataFolderName = "File";
+        private static readonly Color Accent = Color.FromArgb(27, 143, 243);
+        private static readonly Color Ink = Color.FromArgb(45, 62, 80);
+        private static readonly Color SubInk = Color.FromArgb(120, 134, 148);
+        private static readonly Color FaintInk = Color.FromArgb(150, 162, 174);
+        private static readonly Color Highlight = Color.FromArgb(255, 233, 122);
+
+        #endregion
+
+        #region 字段
+
+        private readonly List<FileEntry> _catalog = new List<FileEntry>();
+
+        private ListViewGroup _groupDoc;
+        private ListViewGroup _groupImage;
+
+        private FileEntry _current;
+        private FileEntry _infoTarget;
+        private bool _showingIntro;
+        private bool _rebuilding;
+
+        private Image _currentImage;
+        private float _zoom = 1f;
+        private bool _fitMode = true;
+        private bool _panning;
+        private Point _panStartCursor;
+        private Point _panStartScroll;
+
+        private string _textSource;
+        private string _lastTerm = string.Empty;
+
+        private PdfPreviewHost _pdfHost;
+
+        // 打印上下文
+        private readonly PrintDocument _printDocument = new PrintDocument();
+        private readonly Font _printBodyFont = new Font("微软雅黑", 10.5f);
+        private readonly Font _printHeadFont = new Font("微软雅黑", 8.5f);
+        private string _printTitle = string.Empty;
+        private string _printText;
+        private List<string> _printLines;
+        private bool _printIsImage;
+        private Image _printImage;
+        private int _printPageNo;
+
+        #endregion
+
+        #region 构造与初始化
+
+        public IntroductionPageUC()
+        {
+            InitializeComponent();
+            DoubleBuffered = true;
+
+            BuildGroups();
+            BuildIconSet();
+            ConfigureToolStrip();
+            HookEvents();
+
+            _printDocument.DocumentName = "资料打印";
+            _printDocument.BeginPrint += PrintDocument_BeginPrint;
+            _printDocument.PrintPage += PrintDocument_PrintPage;
+
+            this.Disposed += OnControlDisposed;
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            if (DesignMode)
+            {
+                return;
+            }
+
+            ReloadCatalog();
+            ShowProjectIntro();
+        }
+
+        private void OnControlDisposed(object sender, EventArgs e)
+        {
+            try
+            {
+                _printDocument.Dispose();
+                _printBodyFont.Dispose();
+                _printHeadFont.Dispose();
+                if (_currentImage != null)
+                {
+                    _currentImage.Dispose();
+                    _currentImage = null;
+                }
+                if (_pdfHost != null)
+                {
+                    _pdfHost.Close();
+                    _pdfHost = null;
+                }
+            }
+            catch
+            {
+                // 释放失败不影响主流程
+            }
+        }
+
+        private void BuildGroups()
+        {
+            _groupDoc = new ListViewGroup("文档资料", HorizontalAlignment.Left);
+            _groupImage = new ListViewGroup("图片素材", HorizontalAlignment.Left);
+            listView1.Groups.Clear();
+            listView1.Groups.AddRange(new[] { _groupDoc, _groupImage });
+            listView1.ShowGroups = true;
+            listView1.HideSelection = false;
+        }
+
+        private void ConfigureToolStrip()
+        {
+            toolStripTool.Renderer = new ToolStripProfessionalRenderer(new FlatColorTable());
+            toolStripTool.BackColor = Color.White;
+
+            foreach (ToolStripItem item in toolStripTool.Items)
+            {
+                item.Margin = new Padding(1, 0, 1, 0);
+                var button = item as ToolStripButton;
+                if (button == null)
+                {
+                    continue;
+                }
+                button.DisplayStyle = ToolStripItemDisplayStyle.ImageAndText;
+                button.TextImageRelation = TextImageRelation.ImageBeforeText;
+                button.ImageAlign = ContentAlignment.MiddleCenter;
+                button.TextAlign = ContentAlignment.MiddleCenter;
+                button.AutoSize = false;
+                int width = TextRenderer.MeasureText(button.Text, button.Font).Width + 38;
+                button.Size = new Size(Math.Max(56, width), 28);
+                button.Padding = new Padding(2, 0, 4, 0);
+            }
+
+            tstbFind.AutoSize = false;
+            tstbFind.Size = new Size(150, 24);
+            tstbFind.BorderStyle = BorderStyle.FixedSingle;
+        }
+
+        private void HookEvents()
+        {
+            // 左侧
+            btnProjectIntro.Click += btnProjectIntro_Click;
+            textBoxSearch.TextChanged += Search_Changed;
+            textBoxSearch.Enter += delegate { labelSearchHint.Visible = false; };
+            textBoxSearch.Leave += delegate { labelSearchHint.Visible = textBoxSearch.TextLength == 0; };
+            labelSearchHint.Click += delegate { textBoxSearch.Focus(); };
+
+            listView1.SelectedIndexChanged += ListView_SelectedIndexChanged;
+            listView1.MouseClick += ListView_MouseClick;
+            listView1.DoubleClick += delegate { OpenExternal(); };
+            listView1.KeyDown += ListView_KeyDown;
+
+            // 右侧预览
+            panelImageHost.Resize += delegate
+            {
+                if (_currentImage == null) return;
+                if (_fitMode) ApplyFit(); else LayoutImage();
+            };
+            pictureBox1.MouseWheel += Picture_MouseWheel;
+            pictureBox1.MouseDown += Picture_MouseDown;
+            pictureBox1.MouseMove += Picture_MouseMove;
+            pictureBox1.MouseUp += Picture_MouseUp;
+            pictureBox1.DoubleClick += delegate { if (_fitMode) SetZoom(1f); else ApplyFit(); };
+
+            panelInfoCard.Resize += delegate { CenterInfoCard(); };
+            btnInfoOpen.Click += delegate { OpenExternal(); };
+            btnInfoPrint.Click += delegate { DoPrint(); };
+            btnInfoCopyPath.Click += delegate { CopyText(_infoTarget != null ? _infoTarget.FullPath : string.Empty, "路径已复制"); };
+
+            // 工具栏
+            tsbOpen.Click += delegate { OpenExternal(); };
+            tsbPrint.Click += delegate { DoPrint(); };
+            tsbPrintPreview.Click += delegate { DoPrintPreview(); };
+            tsbPageSetup.Click += delegate { DoPageSetup(); };
+            tsbZoomIn.Click += delegate { SetZoom(_zoom * 1.2f); };
+            tsbZoomOut.Click += delegate { SetZoom(_zoom / 1.2f); };
+            tsbFit.Click += delegate { ApplyFit(); };
+            tsbActual.Click += delegate { SetZoom(1f); };
+            tsbPrev.Click += delegate { MoveSelection(-1); };
+            tsbNext.Click += delegate { MoveSelection(1); };
+            tsbFindNext.Click += delegate { RunFind(); };
+            tstbFind.KeyDown += delegate (object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    e.SuppressKeyPress = true;
+                    RunFind();
+                }
+            };
+            tsbCopy.Click += delegate { CopyCurrent(); };
+            tsbExport.Click += delegate { ExportCurrent(); };
+            tsbRefresh.Click += delegate { ReloadCatalog(); ShowStatus("资料目录已刷新"); };
+
+            // PDF 预览区域随窗口缩放
+            panelPdfHost.Resize += PanelPdf_Resize;
+
+        }
+
+        #region 目录扫描与列表
+
+        private static string DataRoot
+        {
+            get { return Path.Combine(Application.StartupPath, DataFolderName); }
+        }
+
+        /// <summary>重新扫描 File 目录。</summary>
+        public void ReloadCatalog()
+        {
+            _catalog.Clear();
+
+            string root = DataRoot;
+            if (Directory.Exists(root))
+            {
+                try
+                {
+                    foreach (string file in Directory.GetFiles(root, "*", SearchOption.AllDirectories))
+                    {
+                        FileInfo info = new FileInfo(file);
+                        _catalog.Add(new FileEntry
+                        {
+                            Name = Path.GetFileName(file),
+                            FullPath = file,
+                            Kind = DetectKind(file),
+                            Size = info.Length,
+                            Modified = info.LastWriteTime
+                        });
+                    }
+                }
+                catch (Exception ex)
+                {
+                    ShowStatus("读取 File 目录失败：" + ex.Message);
+                }
+            }
+
+            _catalog.Sort(delegate (FileEntry a, FileEntry b)
+            {
+                int k = ((int)a.Kind).CompareTo((int)b.Kind);
+                if (k != 0) return k;
+                return string.Compare(a.Name, b.Name, StringComparison.CurrentCulture);
+            });
+
+            BuildIconSet();
+            BuildItems();
+        }
+
+        private void BuildItems()
+        {
+            _rebuilding = true;
+            listView1.BeginUpdate();
+            try
+            {
+                listView1.Items.Clear();
+
+                string filter = textBoxSearch.Text.Trim();
+                int docCount = 0, imageCount = 0;
+
+                foreach (FileEntry entry in _catalog)
+                {
+                    if (filter.Length > 0 &&
+                        entry.Name.IndexOf(filter, StringComparison.CurrentCultureIgnoreCase) < 0)
+                    {
+                        continue;
+                    }
+
+                    var item = new ListViewItem(entry.Name)
+                    {
+                        Tag = entry,
+                        ImageKey = entry.IconKey,
+                        ToolTipText = entry.FullPath
+                    };
+                    item.SubItems.Add(entry.TypeText);
+                    item.SubItems.Add(entry.SizeText);
+                    item.SubItems.Add(entry.Modified.ToString("yyyy-MM-dd HH:mm"));
+
+                    if (entry.Kind == EntryKind.Image)
+                    {
+                        item.Group = _groupImage;
+                        imageCount++;
+                    }
+                    else
+                    {
+                        item.Group = _groupDoc;
+                        docCount++;
+                    }
+                    listView1.Items.Add(item);
+                }
+
+                if (listView1.Items.Count > 0)
+                {
+                    listView1.Items[0].Selected = true;
+                }
+                else
+                {
+                    labelLeftFooter.Text = Directory.Exists(DataRoot)
+                        ? "未找到匹配的文件"
+                        : "未找到 File 目录：" + DataRoot;
+                }
+
+                if (listView1.Items.Count > 0)
+                {
+                    labelLeftFooter.Text = string.Format("共 {0} 个文件（文档 {1} · 图片 {2}）",
+                        docCount + imageCount, docCount, imageCount);
+                }
+            }
+            finally
+            {
+                listView1.EndUpdate();
+                _rebuilding = false;
+            }
+        }
+
+        private static EntryKind DetectKind(string path)
+        {
+            string ext = Path.GetExtension(path).ToLowerInvariant();
+            switch (ext)
+            {
+                case ".png":
+                case ".jpg":
+                case ".jpeg":
+                case ".bmp":
+                case ".gif":
+                case ".tif":
+                case ".tiff":
+                case ".webp":
+                case ".ico":
+                    return EntryKind.Image;
+                case ".pdf":
+                    return EntryKind.Pdf;
+                case ".docx":
+                    return EntryKind.Docx;
+                case ".doc":
+                    return EntryKind.Docx;
+                case ".txt":
+                case ".md":
+                case ".csv":
+                case ".log":
+                case ".cs":
+                case ".xml":
+                case ".json":
+                case ".ini":
+                case ".sql":
+                    return EntryKind.Text;
+                default:
+                    return EntryKind.Other;
+            }
+        }
+
+        private void Search_Changed(object sender, EventArgs e)
+        {
+            labelSearchHint.Visible = textBoxSearch.TextLength == 0;
+            BuildItems();
+        }
+
+        private void ListView_SelectedIndexChanged(object sender, EventArgs e)
+        {
+            if (_rebuilding || listView1.SelectedItems.Count == 0)
+            {
+                return;
+            }
+            var entry = listView1.SelectedItems[0].Tag as FileEntry;
+            if (entry != null)
+            {
+                ShowEntry(entry);
+            }
+        }
+
+        private void ListView_MouseClick(object sender, MouseEventArgs e)
+        {
+            ListViewItem item = listView1.GetItemAt(e.X, e.Y);
+            if (item != null)
+            {
+                var entry = item.Tag as FileEntry;
+                if (entry != null && entry != _current)
+                {
+                    ShowEntry(entry);
+                }
+            }
+        }
+
+        private void ListView_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                e.Handled = true;
+                OpenExternal();
+            }
+        }
+
+        private void MoveSelection(int delta)
+        {
+            if (listView1.Items.Count == 0)
+            {
+                return;
+            }
+            int index = listView1.SelectedIndices.Count > 0 ? listView1.SelectedIndices[0] : -1;
+            int next = index + delta;
+            if (next < 0) next = 0;
+            if (next > listView1.Items.Count - 1) next = listView1.Items.Count - 1;
+            if (next == index) return;
+
+            listView1.Items[next].Selected = true;
+            listView1.Items[next].Focused = true;
+            listView1.EnsureVisible(next);
+        }
+
+        #endregion
+
+        #region 显示调度
+
+        /// <summary>查看项目简介（Panel1 按钮触发）。</summary>
+        private void btnProjectIntro_Click(object sender, EventArgs e)
+        {
+            ShowProjectIntro();
+        }
+
+        private void ShowProjectIntro()
+        {
+            _showingIntro = true;
+            _current = null;
+            _infoTarget = null;
+            _textSource = null;
+            ResetImage();
+
+            HideAllViewers();
+            panelTextHost.Visible = true;
+            panelTextHost.BringToFront();
+            BuildIntroDocument();
+
+            //tsLabelFile.Text = "项目简介 · 功能与版本";
+            //tsLabelInfo.Text = string.Format("字符 {0} · 行 {1}", richTextBox1.TextLength, Math.Max(1, richTextBox1.Lines.Length));
+            //tsLabelZoom.Text = string.Empty;
+            UpdateToolbarState();
+        }
+
+        private void ShowEntry(FileEntry entry)
+        {
+            if (entry == null)
+            {
+                return;
+            }
+
+            _showingIntro = false;
+            _current = entry;
+            _infoTarget = entry;
+            _textSource = null;
+            _lastTerm = string.Empty;
+
+            try
+            {
+                switch (entry.Kind)
+                {
+                    case EntryKind.Image:
+                        ShowImage(entry);
+                        break;
+
+                    case EntryKind.Text:
+                        ShowText(ReadTextSmart(entry.FullPath), entry.FullPath, null);
+                        break;
+
+                    case EntryKind.Docx:
+                        string docxText = ReadDocxText(entry.FullPath);
+                        if (string.IsNullOrWhiteSpace(docxText))
+                        {
+                            ShowInfoCard(entry, "没有提取到文字内容",
+                                "该文件可能是扫描件或旧版 .doc 格式，请用 Word 打开后查看或打印。");
+                        }
+                        else
+                        {
+                            ShowText(docxText, entry.FullPath,
+                                "以下文字由 Word 文档提取，版式以 Word 为准；如需按原版式查看请点击「打开」。");
+                        }
+                        break;
+
+                    case EntryKind.Pdf:
+                        ShowPdf(entry);
+                        break;
+
+                    default:
+                        ShowInfoCard(entry, "暂不支持在窗口内预览该格式",
+                            "可以使用系统默认程序打开后查看或打印。");
+                        break;
+                }
+            }
+            catch (Exception ex)
+            {
+                ShowInfoCard(entry, "无法预览该文件", ex.Message);
+            }
+
+            UpdateToolbarState();
+        }
+
+        private void HideAllViewers()
+        {
+            panelTextHost.Visible = false;
+            panelImageHost.Visible = false;
+            panelPdfHost.Visible = false;
+            panelInfoCard.Visible = false;
+
+            if (_pdfHost != null)
+            {
+                _pdfHost.Close();
+            }
+        }
+
+        private void ResetImage()
+        {
+            pictureBox1.Image = null;
+            if (_currentImage != null)
+            {
+                _currentImage.Dispose();
+                _currentImage = null;
+            }
+            _zoom = 1f;
+            _fitMode = true;
+        }
+
+        #endregion
+
+        #region 文本查看
+
+        private void ShowText(string text, string sourcePath, string note)
+        {
+            HideAllViewers();
+            panelTextHost.Visible = true;
+            panelTextHost.BringToFront();
+            _textSource = sourcePath;
+
+            richTextBox1.Clear();
+
+            if (!string.IsNullOrEmpty(note))
+            {
+                using (var noteFont = new Font("微软雅黑", 9f, FontStyle.Italic))
+                {
+                    richTextBox1.SelectionFont = noteFont;
+                    richTextBox1.SelectionColor = FaintInk;
+                    richTextBox1.AppendText("※ " + note + Environment.NewLine + Environment.NewLine);
+                }
+            }
+
+            using (var bodyFont = new Font("微软雅黑", 10.5f))
+            {
+                richTextBox1.SelectionFont = bodyFont;
+                richTextBox1.SelectionColor = Ink;
+                richTextBox1.AppendText(text ?? string.Empty);
+            }
+
+            richTextBox1.SelectionStart = 0;
+            richTextBox1.SelectionLength = 0;
+            richTextBox1.ScrollToCaret();
+
+            if (_current != null)
+            {
+                tsLabelFile.Text = _current.Name;
+            }
+            tsLabelInfo.Text = string.Format("字符 {0} · 行 {1}", richTextBox1.TextLength, Math.Max(1, richTextBox1.Lines.Length));
+            tsLabelZoom.Text = string.Empty;
+        }
+
+        private static string ReadTextSmart(string path)
+        {
+            byte[] bytes = File.ReadAllBytes(path);
+
+            if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+            {
+                return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+            }
+            if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
+            {
+                return Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+            }
+            if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
+            {
+                return Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
+            }
+
+            try
+            {
+                return new UTF8Encoding(false, true).GetString(bytes);
+            }
+            catch
+            {
+                try
+                {
+                    return Encoding.GetEncoding(936).GetString(bytes); // GBK
+                }
+                catch
+                {
+                    return Encoding.Default.GetString(bytes);
+                }
+            }
+        }
+
+        /// <summary>从 .docx 的 word/document.xml 中提取纯文字（无第三方组件依赖）。</summary>
+        private static string ReadDocxText(string path)
+        {
+            var builder = new StringBuilder();
+            XNamespace w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
+            using (ZipArchive archive = ZipFile.OpenRead(path))
+            {
+                ZipArchiveEntry entry = archive.GetEntry("word/document.xml");
+                if (entry == null)
+                {
+                    return string.Empty;
+                }
+
+                using (Stream stream = entry.Open())
+                {
+                    XDocument document = XDocument.Load(stream);
+
+                    foreach (XElement paragraph in document.Descendants(w + "p"))
+                    {
+                        var line = new StringBuilder();
+                        foreach (XElement node in paragraph.Descendants())
+                        {
+                            if (node.Name == w + "t")
+                            {
+                                line.Append(node.Value);
+                            }
+                            else if (node.Name == w + "tab")
+                            {
+                                line.Append('\t');
+                            }
+                            else if (node.Name == w + "br")
+                            {
+                                line.Append(Environment.NewLine);
+                            }
+                        }
+                        builder.AppendLine(line.ToString());
+                    }
+                }
+            }
+
+            return builder.ToString().TrimEnd();
+        }
+
+        #endregion
+
+        #region 图片查看
+
+        private void ShowImage(FileEntry entry)
+        {
+            Image image;
+            using (var stream = new FileStream(entry.FullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (Image source = Image.FromStream(stream))
+            {
+                image = new Bitmap(source); // 复制一份，避免占用文件
+            }
+
+            ResetImage();
+            _currentImage = image;
+
+            HideAllViewers();
+            panelImageHost.Visible = true;
+            panelImageHost.BringToFront();
+            pictureBox1.Image = image;
+
+            panelImageHost.PerformLayout();
+            _fitMode = true;
+            ApplyFit();
+
+            tsLabelFile.Text = entry.Name;
+            UpdateZoomLabel();
+        }
+
+        private void ApplyFit()
+        {
+            if (_currentImage == null)
+            {
+                return;
+            }
+            float sw = Math.Max(10, panelImageHost.ClientSize.Width - 24) / (float)_currentImage.Width;
+            float sh = Math.Max(10, panelImageHost.ClientSize.Height - 24) / (float)_currentImage.Height;
+            _zoom = Math.Min(1f, Math.Min(sw, sh));
+            if (_zoom <= 0f)
+            {
+                _zoom = 0.05f;
+            }
+            _fitMode = true;
+            LayoutImage();
+        }
+
+        private void SetZoom(float zoom)
+        {
+            if (_currentImage == null)
+            {
+                return;
+            }
+            _fitMode = false;
+            _zoom = Math.Max(0.05f, Math.Min(8f, zoom));
+            LayoutImage();
+        }
+
+        private void LayoutImage()
+        {
+            if (_currentImage == null)
+            {
+                return;
+            }
+            int width = Math.Max(1, (int)Math.Round(_currentImage.Width * _zoom));
+            int height = Math.Max(1, (int)Math.Round(_currentImage.Height * _zoom));
+            pictureBox1.Size = new Size(width, height);
+
+            int clientWidth = panelImageHost.ClientSize.Width;
+            int clientHeight = panelImageHost.ClientSize.Height;
+            int x = width < clientWidth ? (clientWidth - width) / 2 : 0;
+            int y = height < clientHeight ? (clientHeight - height) / 2 : 0;
+            pictureBox1.Location = new Point(x, y);
+
+            UpdateZoomLabel();
+        }
+
+        private void UpdateZoomLabel()
+        {
+            tsLabelZoom.Text = string.Format("缩放 {0}%", Math.Round(_zoom * 100));
+            if (_currentImage != null)
+            {
+                tsLabelInfo.Text = string.Format("{0} × {1} px", _currentImage.Width, _currentImage.Height);
+            }
+        }
+
+        private void Picture_MouseWheel(object sender, MouseEventArgs e)
+        {
+            if (_currentImage == null)
+            {
+                return;
+            }
+            var handled = e as HandledMouseEventArgs;
+            if (handled != null)
+            {
+                handled.Handled = true;
+            }
+
+            float oldZoom = _zoom;
+            float newZoom = Math.Max(0.05f, Math.Min(8f, e.Delta > 0 ? _zoom * 1.15f : _zoom / 1.15f));
+            if (Math.Abs(newZoom - oldZoom) < 0.0001f)
+            {
+                return;
+            }
+
+            // 以鼠标位置为锚点缩放
+            Point screenPoint = pictureBox1.PointToScreen(e.Location);
+            Point hostPoint = panelImageHost.PointToClient(screenPoint);
+            int oldScrollX = -panelImageHost.AutoScrollPosition.X;
+            int oldScrollY = -panelImageHost.AutoScrollPosition.Y;
+            float imageX = (oldScrollX + hostPoint.X) * newZoom / oldZoom;
+            float imageY = (oldScrollY + hostPoint.Y) * newZoom / oldZoom;
+
+            _fitMode = false;
+            _zoom = newZoom;
+            LayoutImage();
+
+            int newScrollX = Math.Max(0, (int)Math.Round((double)(imageX - hostPoint.X)));
+            int newScrollY = Math.Max(0, (int)Math.Round((double)(imageY - hostPoint.Y)));
+            panelImageHost.AutoScrollPosition = new Point(newScrollX, newScrollY);
+        }
+
+        private void Picture_MouseDown(object sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left || _currentImage == null)
+            {
+                return;
+            }
+            _panning = true;
+            _panStartCursor = Cursor.Position;
+            _panStartScroll = new Point(-panelImageHost.AutoScrollPosition.X, -panelImageHost.AutoScrollPosition.Y);
+            pictureBox1.Cursor = Cursors.SizeAll;
+        }
+
+        private void Picture_MouseMove(object sender, MouseEventArgs e)
+        {
+            if (!_panning)
+            {
+                return;
+            }
+            Point now = Cursor.Position;
+            int dx = now.X - _panStartCursor.X;
+            int dy = now.Y - _panStartCursor.Y;
+            int x = Math.Max(0, _panStartScroll.X - dx);
+            int y = Math.Max(0, _panStartScroll.Y - dy);
+            panelImageHost.AutoScrollPosition = new Point(x, y);
+        }
+
+        private void Picture_MouseUp(object sender, MouseEventArgs e)
+        {
+            _panning = false;
+            pictureBox1.Cursor = Cursors.Hand;
+        }
+
+        #endregion
+
+        #region PDF 与信息卡
+
+        private void ShowPdf(FileEntry entry)
+        {
+            HideAllViewers();
+            panelPdfHost.Visible = true;
+            panelPdfHost.BringToFront();
+            panelPdfHost.CreateControl();
+            panelPdfHost.PerformLayout();
+
+            tsLabelFile.Text = entry.Name;
+            tsLabelInfo.Text = string.Format("PDF · {0} · {1:yyyy-MM-dd HH:mm}", entry.SizeText, entry.Modified);
+            tsLabelZoom.Text = string.Empty;
+
+            if (_pdfHost == null)
+            {
+                _pdfHost = new PdfPreviewHost();
+            }
+
+            string error;
+            if (!_pdfHost.Open(entry.FullPath, panelPdfHost.Handle, panelPdfHost.ClientSize, out error))
+            {
+                ShowInfoCard(entry, "无法在窗口内预览该 PDF",
+                    "系统未安装可用的 PDF 预览组件（" + error + "）。请点击下方按钮用默认阅读器查看，或直接打印。");
+            }
+        }
+
+        private void PanelPdf_Resize(object sender, EventArgs e)
+        {
+            if (_pdfHost != null && panelPdfHost.Visible)
+            {
+                _pdfHost.SetRect(panelPdfHost.ClientSize);
+            }
+        }
+
+        private void ShowInfoCard(FileEntry entry, string title, string note)
+        {
+            HideAllViewers();
+            _infoTarget = entry;
+            panelInfoCard.Visible = true;
+            panelInfoCard.BringToFront();
+
+            picInfoIcon.Image = UiIcons.Create(IconKeyOf(entry), 72);
+            lblInfoTitle.Text = string.IsNullOrEmpty(title) && entry != null ? entry.Name : title;
+            lblInfoMeta.Text = entry == null
+                ? string.Empty
+                : string.Format("{0} · {1} · {2}", entry.TypeText, entry.SizeText, entry.Modified.ToString("yyyy-MM-dd HH:mm"));
+            lblInfoNote.Text = (note ?? string.Empty) + Environment.NewLine + (entry != null ? entry.FullPath : string.Empty);
+
+            CenterInfoCard();
+
+            tsLabelFile.Text = entry != null ? entry.Name : string.Empty;
+            tsLabelInfo.Text = entry != null ? entry.TypeText : string.Empty;
+            tsLabelZoom.Text = string.Empty;
+        }
+
+        private void CenterInfoCard()
+        {
+            if (!panelInfoCard.Visible)
+            {
+                return;
+            }
+            flowInfo.PerformLayout();
+            int width = flowInfo.Width;
+            int height = flowInfo.Height;
+            flowInfo.Location = new Point(
+                Math.Max(24, (panelInfoCard.ClientSize.Width - width) / 2),
+                Math.Max(24, (panelInfoCard.ClientSize.Height - height) / 2));
+        }
+
+        #endregion
+
+        #region 项目简介文档
+
+        private void BuildIntroDocument()
+        {
+            richTextBox1.Clear();
+
+            using (var titleFont = new Font("微软雅黑", 20f, FontStyle.Bold))
+            using (var metaFont = new Font("微软雅黑", 9f))
+            using (var headingFont = new Font("微软雅黑", 12.5f, FontStyle.Bold))
+            using (var bodyFont = new Font("微软雅黑", 10.5f))
+            using (var boldFont = new Font("微软雅黑", 10.5f, FontStyle.Bold))
+            {
+                Append(titleFont, Ink, "焊接机上位机系统  V1.0.0" + Environment.NewLine);
+                Append(metaFont, SubInk,
+                    "版本 v1.0.0    构建日期 2026-12-08    运行环境 Windows + .NET Framework 4.7.2 / WinForms" +
+                    Environment.NewLine + Environment.NewLine);
+
+                Append(headingFont, Accent, "一、项目简介" + Environment.NewLine);
+                Append(bodyFont, Ink,
+                    "本系统是焊接机产线的上位机监控与管理软件，采用 C# WinForms + FreeSql（SQLite）+ S7.Net 架构：" +
+                    "向下通过西门子 S7 协议采集焊机运行参数、下发焊接工艺配方；向上提供产线概览、实时曲线、报警处理、" +
+                    "焊接记录追溯与用户权限管理。界面按「主页面 + 功能页面」分区，各功能页以用户控件形式加载在主窗体内容区，" +
+                    "同一页面在运行期间只创建一次，重复打开仅切换显示，来回切换不丢失状态。" +
+                    Environment.NewLine + Environment.NewLine);
+
+                Append(headingFont, Accent, "二、功能模块" + Environment.NewLine);
+                AppendModule(boldFont, bodyFont, "主页面（HomePage）", "产线概览：设备运行状态、关键指标与常用入口。");
+                AppendModule(boldFont, bodyFont, "数据页面（DataPage）", "焊接数据查询、条件筛选与结果导出。");
+                AppendModule(boldFont, bodyFont, "监控页面（MonitionPage）", "实时曲线、采样刷新与设备状态显示。");
+                AppendModule(boldFont, bodyFont, "手动操作页面（OpenrationPage）", "单步 / 点动操作与现场调试。");
+                AppendModule(boldFont, bodyFont, "设置页面（SettingPage）", "工艺配方、PLC 点位与系统参数配置。");
+                AppendModule(boldFont, bodyFont, "报警页面（AlarmPage）", "报警记录查询、确认闭环与统计分析。");
+                AppendModule(boldFont, bodyFont, "用户登录页面（UserPage）", "登录鉴权、角色与操作权限。");
+                AppendModule(boldFont, bodyFont, "简介页面（IntroductionPage）", "本资料中心：项目简介 + File 目录文档与图片浏览。");
+                richTextBox1.AppendText(Environment.NewLine);
+
+                Append(headingFont, Accent, "三、版本记录" + Environment.NewLine);
+                AppendVersion(boldFont, bodyFont, "v1.0.0", "2026-12-08",
+                    "首个可用版本：完成主框架与页面切换机制；完成资料中心（文档查看、图片预览、打印、文本处理）。");
+                richTextBox1.AppendText(Environment.NewLine);
+
+                Append(headingFont, Accent, "四、支持的功能" + Environment.NewLine);
+                AppendModule(boldFont, bodyFont, "文档查看", "PDF（内嵌预览，不可用时转文件卡片）、Word .docx（提取文字）、TXT / MD / CSV / LOG / SQL 等。");
+                AppendModule(boldFont, bodyFont, "图片查看", "滚轮缩放、左键拖动、适应窗口、1:1 原始大小、上一项 / 下一项切换。");
+                AppendModule(boldFont, bodyFont, "打印", "打印、打印预览、页面设置；PDF 交由系统阅读器打印。");
+                AppendModule(boldFont, bodyFont, "文本处理", "正文查找并高亮全部匹配项、复制选中或全文、字符与行数统计、导出为 TXT。");
+                AppendModule(boldFont, bodyFont, "资料管理", "自动扫描 File 目录、按名称过滤、用默认程序打开、复制文件路径。");
+                richTextBox1.AppendText(Environment.NewLine);
+
+                Append(headingFont, Accent, "五、使用提示" + Environment.NewLine);
+                Append(bodyFont, Ink,
+                    "  1. 在左侧点选任意文件，右侧立即显示；双击列表项可用系统默认程序打开。" +
+                    Environment.NewLine +
+                    "  2. 工具栏全部为图像按钮：打开、打印、预览、页面、放大、缩小、适应、1:1、上一项、下一项、查找、复制、导出、刷新。" +
+                    Environment.NewLine +
+                    "  3. 图片上滚动鼠标滚轮缩放、按住左键拖动查看；← / → 切换资料，Ctrl+P 打印，Ctrl+F 查找，F5 刷新。" +
+                    Environment.NewLine);
+            }
+
+            richTextBox1.SelectionStart = 0;
+            richTextBox1.SelectionLength = 0;
+            richTextBox1.ScrollToCaret();
+        }
+
+        private void Append(Font font, Color color, string text)
+        {
+            richTextBox1.SelectionFont = font;
+            richTextBox1.SelectionColor = color;
+            richTextBox1.AppendText(text);
+        }
+
+        private void AppendModule(Font boldFont, Font bodyFont, string name, string description)
+        {
+            Append(boldFont, Ink, "  " + name);
+            Append(bodyFont, SubInk, "  ——  " + description + Environment.NewLine);
+        }
+
+        private void AppendVersion(Font boldFont, Font bodyFont, string version, string date, string note)
+        {
+            Append(boldFont, Accent, "  " + version);
+            Append(bodyFont, SubInk, "   " + date + "   " + note + Environment.NewLine);
+        }
+
+        #endregion
+
+        #region 打印
+
+        private void PrintDocument_BeginPrint(object sender, PrintEventArgs e)
+        {
+            _printPageNo = 0;
+            _printLines = null;
+        }
+
+        private bool PreparePrint()
+        {
+            _printLines = null;
+            _printPageNo = 0;
+            _printImage = null;
+            _printIsImage = false;
+            _printText = null;
+            _printTitle = _current != null ? _current.Name : "项目简介";
+
+            if (panelImageHost.Visible && _currentImage != null)
+            {
+                _printIsImage = true;
+                _printImage = _currentImage;
+                return true;
+            }
+
+            if (panelTextHost.Visible)
+            {
+                string text = richTextBox1.Text;
+                if (string.IsNullOrWhiteSpace(text))
+                {
+                    return false;
+                }
+                _printText = text;
+                return true;
+            }
+
+            return false;
+        }
+
+        private void DoPrint()
+        {
+            if (_current != null && _current.Kind == EntryKind.Pdf)
+            {
+                PrintExternal(_current.FullPath);
+                return;
+            }
+            if (!PreparePrint())
+            {
+                ShowStatus("当前没有可打印的内容");
+                return;
+            }
+
+            using (var dialog = new PrintDialog())
+            {
+                dialog.Document = _printDocument;
+                dialog.UseEXDialog = true;
+                if (dialog.ShowDialog(FindForm()) != DialogResult.OK)
+                {
+                    return;
+                }
+                try
+                {
+                    _printDocument.Print();
+                    ShowStatus("已发送打印任务");
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, "打印失败：" + ex.Message, "打印", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
+        }
+
+        private void DoPrintPreview()
+        {
+            if (_current != null && _current.Kind == EntryKind.Pdf)
+            {
+                ShowStatus("PDF 请在系统阅读器中预览并打印");
+                OpenExternal();
+                return;
+            }
+            if (!PreparePrint())
+            {
+                ShowStatus("当前没有可预览的内容");
+                return;
+            }
+
+            using (var preview = new PrintPreviewDialog())
+            {
+                preview.Document = _printDocument;
+                preview.UseAntiAlias = true;
+                preview.Width = 1000;
+                preview.Height = 760;
+                preview.ShowIcon = false;
+                preview.Text = "打印预览 - " + _printTitle;
+                try
+                {
+                    preview.ShowDialog(FindForm());
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, "预览失败：" + ex.Message, "打印预览", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
+        }
+
+        private void DoPageSetup()
+        {
+            using (var dialog = new PageSetupDialog())
+            {
+                dialog.Document = _printDocument;
+                dialog.ShowNetwork = false;
+                if (dialog.ShowDialog(FindForm()) == DialogResult.OK)
+                {
+                    ShowStatus("页面设置已更新");
+                }
+            }
+        }
+
+        private void PrintExternal(string path)
+        {
+            try
+            {
+                var info = new ProcessStartInfo(path) { UseShellExecute = true, Verb = "print" };
+                Process.Start(info);
+                ShowStatus("已交给系统阅读器打印");
+            }
+            catch
+            {
+                MessageBox.Show(this,
+                    "系统没有为该格式注册打印程序，请先用阅读器打开后再打印。",
+                    "打印", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                OpenExternal();
+            }
+        }
+
+        private void PrintDocument_PrintPage(object sender, PrintPageEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            Rectangle bounds = e.MarginBounds;
+
+            DrawPrintHeader(g, bounds);
+
+            if (_printIsImage)
+            {
+                DrawImagePage(g, bounds, e);
+                return;
+            }
+
+            if (_printLines == null)
+            {
+                _printLines = WrapText(g, _printText ?? string.Empty, _printBodyFont, bounds.Width);
+            }
+
+            float lineHeight = g.MeasureString("国Ag", _printBodyFont).Height;
+            int perPage = Math.Max(1, (int)Math.Floor(bounds.Height / lineHeight));
+            int start = _printPageNo * perPage;
+            int end = Math.Min(_printLines.Count, start + perPage);
+            int totalPages = Math.Max(1, (int)Math.Ceiling(_printLines.Count / (double)perPage));
+
+            float y = bounds.Top;
+            for (int i = start; i < end; i++)
+            {
+                g.DrawString(_printLines[i], _printBodyFont, Brushes.Black, bounds.Left, y);
+                y += lineHeight;
+            }
+
+            _printPageNo++;
+            DrawPrintFooter(g, bounds, _printPageNo, totalPages);
+            e.HasMorePages = end < _printLines.Count;
+        }
+
+        private void DrawPrintHeader(Graphics g, Rectangle bounds)
+        {
+            using (var font = new Font("微软雅黑", 8.5f))
+            {
+                g.DrawString(_printTitle, font, Brushes.Gray, bounds.Left, bounds.Top - 26);
+                using (var pen = new Pen(Color.FromArgb(210, 216, 224)))
+                {
+                    g.DrawLine(pen, bounds.Left, bounds.Top - 8, bounds.Right, bounds.Top - 8);
+                }
+            }
+        }
+
+        private void DrawPrintFooter(Graphics g, Rectangle bounds, int page, int total)
+        {
+            using (var font = new Font("微软雅黑", 8.5f))
+            {
+                string footer = string.Format("第 {0} / {1} 页", page, total);
+                SizeF size = g.MeasureString(footer, font);
+                g.DrawString(footer, font, Brushes.Gray,
+                    bounds.Left + (bounds.Width - size.Width) / 2f, bounds.Bottom + 12);
+            }
+        }
+
+        private void DrawImagePage(Graphics g, Rectangle bounds, PrintPageEventArgs e)
+        {
+            if (_printImage == null)
+            {
+                e.HasMorePages = false;
+                return;
+            }
+
+            float scale = Math.Min((float)bounds.Width / _printImage.Width, (float)bounds.Height / _printImage.Height);
+            int width = Math.Max(1, (int)(_printImage.Width * scale));
+            int height = Math.Max(1, (int)(_printImage.Height * scale));
+            int x = bounds.Left + (bounds.Width - width) / 2;
+            int y = bounds.Top + (bounds.Height - height) / 2;
+
+            g.DrawImage(_printImage, new Rectangle(x, y, width, height));
+
+            using (var pen = new Pen(Color.FromArgb(228, 232, 238)))
+            {
+                g.DrawRectangle(pen, x, y, width, height);
+            }
+
+            DrawPrintFooter(g, bounds, 1, 1);
+            e.HasMorePages = false;
+        }
+
+        /// <summary>按纸张宽度折行，逐字测量但每 16 字批量测量一次，兼顾准确与速度。</summary>
+        private static List<string> WrapText(Graphics g, string text, Font font, float maxWidth)
+        {
+            var lines = new List<string>();
+            string normalized = (text ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n');
+
+            foreach (string raw in normalized.Split('\n'))
+            {
+                if (raw.Length == 0)
+                {
+                    lines.Add(string.Empty);
+                    continue;
+                }
+
+                int start = 0;
+                while (start < raw.Length)
+                {
+                    int length = Math.Min(16, raw.Length - start);
+                    while (start + length < raw.Length &&
+                           g.MeasureString(raw.Substring(start, length), font).Width < maxWidth)
+                    {
+                        length = Math.Min(length * 2, raw.Length - start);
+                    }
+
+                    int fit = length;
+                    while (fit > 1 && g.MeasureString(raw.Substring(start, fit), font).Width > maxWidth)
+                    {
+                        fit--;
+                    }
+                    if (fit < 1)
+                    {
+                        fit = 1;
+                    }
+
+                    lines.Add(raw.Substring(start, fit));
+                    start += fit;
+                }
+            }
+
+            return lines;
+        }
+
+        #endregion
+
+        #region 文本处理（查找 / 复制 / 导出）与外部打开
+
+        private void RunFind()
+        {
+            if (!panelTextHost.Visible)
+            {
+                ShowStatus("当前视图没有文本可查找");
+                return;
+            }
+
+            string term = tstbFind.Text.Trim();
+            if (term.Length == 0)
+            {
+                tstbFind.Focus();
+                ShowStatus("请先在工具栏输入要查找的文字");
+                return;
+            }
+
+            _lastTerm = term;
+
+            // 清除上一次的高亮
+            int remember = richTextBox1.SelectionStart;
+            richTextBox1.SelectAll();
+            richTextBox1.SelectionBackColor = Color.White;
+
+            int count = 0;
+            int firstIndex = -1;
+            int index = 0;
+            while (index < richTextBox1.TextLength)
+            {
+                int found = richTextBox1.Find(term, index, RichTextBoxFinds.None);
+                if (found < 0)
+                {
+                    break;
+                }
+                if (firstIndex < 0)
+                {
+                    firstIndex = found;
+                }
+                richTextBox1.Select(found, term.Length);
+                richTextBox1.SelectionBackColor = Highlight;
+                index = found + term.Length;
+                count++;
+            }
+
+            if (count == 0)
+            {
+                richTextBox1.SelectionStart = Math.Min(remember, richTextBox1.TextLength);
+                richTextBox1.SelectionLength = 0;
+                ShowStatus(string.Format("未找到「{0}」", term));
+                return;
+            }
+
+            richTextBox1.Select(firstIndex, term.Length);
+            richTextBox1.ScrollToCaret();
+            ShowStatus(string.Format("找到 {0} 处「{1}」", count, term));
+        }
+
+        private void CopyCurrent()
+        {
+            if (panelTextHost.Visible)
+            {
+                if (richTextBox1.SelectionLength > 0)
+                {
+                    CopyText(richTextBox1.SelectedText, "已复制选中的文字");
+                }
+                else
+                {
+                    CopyText(richTextBox1.Text, "已复制全部文字");
+                }
+                return;
+            }
+
+            if (_currentImage != null)
+            {
+                try
+                {
+                    Clipboard.SetImage(_currentImage);
+                    ShowStatus("图片已复制到剪贴板");
+                }
+                catch (Exception ex)
+                {
+                    ShowStatus("复制图片失败：" + ex.Message);
+                }
+                return;
+            }
+
+            ShowStatus("当前没有可复制的内容");
+        }
+
+        private void CopyText(string text, string message)
+        {
+            if (string.IsNullOrEmpty(text))
+            {
+                return;
+            }
+            try
+            {
+                Clipboard.SetText(text);
+                ShowStatus(message);
+            }
+            catch (Exception ex)
+            {
+                ShowStatus("复制失败：" + ex.Message);
+            }
+        }
+
+        private void ExportCurrent()
+        {
+            if (panelTextHost.Visible)
+            {
+                string baseName = _showingIntro || _current == null
+                    ? "项目简介"
+                    : Path.GetFileNameWithoutExtension(_current.Name);
+
+                using (var dialog = new SaveFileDialog())
+                {
+                    dialog.Filter = "文本文件|*.txt";
+                    dialog.FileName = baseName + ".txt";
+                    dialog.Title = "导出为文本";
+                    if (dialog.ShowDialog(FindForm()) != DialogResult.OK)
+                    {
+                        return;
+                    }
+                    try
+                    {
+                        File.WriteAllText(dialog.FileName, richTextBox1.Text, new UTF8Encoding(true));
+                        ShowStatus("已导出文本：" + dialog.FileName);
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show(this, "导出失败：" + ex.Message, "导出", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                }
+                return;
+            }
+
+            if (_currentImage != null)
+            {
+                using (var dialog = new SaveFileDialog())
+                {
+                    dialog.Filter = "PNG 图片|*.png|JPEG 图片|*.jpg|BMP 图片|*.bmp";
+                    dialog.FileName = Path.GetFileNameWithoutExtension(_current != null ? _current.Name : "image") + ".png";
+                    dialog.Title = "导出图片副本";
+                    if (dialog.ShowDialog(FindForm()) != DialogResult.OK)
+                    {
+                        return;
+                    }
+                    try
+                    {
+                        string ext = Path.GetExtension(dialog.FileName).ToLowerInvariant();
+                        var format = System.Drawing.Imaging.ImageFormat.Png;
+                        if (ext == ".jpg" || ext == ".jpeg") format = System.Drawing.Imaging.ImageFormat.Jpeg;
+                        else if (ext == ".bmp") format = System.Drawing.Imaging.ImageFormat.Bmp;
+                        _currentImage.Save(dialog.FileName, format);
+                        ShowStatus("已导出图片：" + dialog.FileName);
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show(this, "导出失败：" + ex.Message, "导出", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                }
+                return;
+            }
+
+            ShowStatus("当前没有可导出的内容");
+        }
+
+        private void OpenExternal()
+        {
+            string path = _current != null ? _current.FullPath : null;
+            if (path == null || !File.Exists(path))
+            {
+                ShowStatus("当前没有可打开的文件");
+                return;
+            }
+            try
+            {
+                Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "无法用外部程序打开：" + ex.Message, "打开", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        #endregion
+
+        #region 工具栏状态与状态栏
+
+        private void UpdateToolbarState()
+        {
+            bool hasImage = panelImageHost.Visible && _currentImage != null;
+            bool hasText = panelTextHost.Visible;
+            bool hasFile = _current != null;
+
+            tsbZoomIn.Enabled = hasImage;
+            tsbZoomOut.Enabled = hasImage;
+            tsbFit.Enabled = hasImage;
+            tsbActual.Enabled = hasImage;
+
+            tsbFindNext.Enabled = hasText;
+            tstbFind.Enabled = hasText;
+
+            tsbCopy.Enabled = hasText || hasImage;
+            tsbExport.Enabled = hasText || hasImage;
+            tsbPrintPreview.Enabled = hasText || hasImage;
+
+            tsbOpen.Enabled = hasFile;
+            tsbPrint.Enabled = hasText || hasImage || hasFile;
+            tsbPageSetup.Enabled = hasText || hasImage;
+
+            bool canMove = listView1.Items.Count > 0;
+            int index = listView1.SelectedIndices.Count > 0 ? listView1.SelectedIndices[0] : -1;
+            tsbPrev.Enabled = canMove && index > 0;
+            tsbNext.Enabled = canMove && index >= 0 && index < listView1.Items.Count - 1;
+        }
+
+        private void ShowStatus(string message)
+        {
+            tsLabelInfo.Text = message ?? string.Empty;
+        }
+
+        #endregion
+
+        #region 快捷键
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            bool textInputFocused = textBoxSearch.Focused || tstbFind.Focused;
+
+            switch (keyData)
+            {
+                case Keys.Control | Keys.P:
+                    DoPrint();
+                    return true;
+                case Keys.Control | Keys.Shift | Keys.P:
+                    DoPrintPreview();
+                    return true;
+                case Keys.Control | Keys.F:
+                    tstbFind.Focus();
+                    var editBox = tstbFind.Control as TextBoxBase;
+                    if (editBox != null)
+                    {
+                        editBox.SelectAll();
+                    }
+                    return true;
+                case Keys.Control | Keys.O:
+                    OpenExternal();
+                    return true;
+                case Keys.F5:
+                    ReloadCatalog();
+                    ShowStatus("资料目录已刷新");
+                    return true;
+            }
+
+            if (!textInputFocused)
+            {
+                if (keyData == Keys.Left)
+                {
+                    MoveSelection(-1);
+                    return true;
+                }
+                if (keyData == Keys.Right)
+                {
+                    MoveSelection(1);
+                    return true;
+                }
+                if (keyData == (Keys.Control | Keys.Oemplus) || keyData == (Keys.Control | Keys.Add))
+                {
+                    SetZoom(_zoom * 1.2f);
+                    return true;
+                }
+                if (keyData == (Keys.Control | Keys.OemMinus) || keyData == (Keys.Control | Keys.Subtract))
+                {
+                    SetZoom(_zoom / 1.2f);
+                    return true;
+                }
+            }
+
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        #endregion
+
+        #region 图标
+
+        private void BuildIconSet()
+        {
+            imageList1.Images.Clear();
+            imageList1.Images.Add("intro", UiIcons.Create("info", 32));
+            imageList1.Images.Add("pdf", UiIcons.Create("pdf", 32));
+            imageList1.Images.Add("word", UiIcons.Create("word", 32));
+            imageList1.Images.Add("text", UiIcons.Create("text", 32));
+            imageList1.Images.Add("file", UiIcons.Create("file", 32));
+            imageList1.Images.Add("image", UiIcons.Create("image", 32));
+
+            BuildToolbarIcons();
+
+            int thumbIndex = 0;
+            foreach (FileEntry entry in _catalog.Where(x => x.Kind == EntryKind.Image))
+            {
+                string key = "thumb" + thumbIndex++;
+                try
+                {
+                    imageList1.Images.Add(key, MakeThumbnail(entry.FullPath, 32));
+                    entry.ThumbKey = key;
+                }
+                catch
+                {
+                    entry.ThumbKey = null;
+                }
+            }
+        }
+
+        private void BuildToolbarIcons()
+        {
+            tsbOpen.Image = UiIcons.Create("open", 22);
+            tsbPrint.Image = UiIcons.Create("print", 22);
+            tsbPrintPreview.Image = UiIcons.Create("preview", 22);
+            tsbPageSetup.Image = UiIcons.Create("page", 22);
+            tsbZoomIn.Image = UiIcons.Create("zoomin", 22);
+            tsbZoomOut.Image = UiIcons.Create("zoomout", 22);
+            tsbFit.Image = UiIcons.Create("fit", 22);
+            tsbActual.Image = UiIcons.Create("actual", 22);
+            tsbPrev.Image = UiIcons.Create("prev", 22);
+            tsbNext.Image = UiIcons.Create("next", 22);
+            tsbFindNext.Image = UiIcons.Create("find", 22);
+            tsbCopy.Image = UiIcons.Create("copy", 22);
+            tsbExport.Image = UiIcons.Create("export", 22);
+            tsbRefresh.Image = UiIcons.Create("refresh", 22);
+            btnProjectIntro.Image = UiIcons.Create("info", 28);
+        }
+
+        private static Image MakeThumbnail(string path, int size)
+        {
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (Image source = Image.FromStream(stream))
+            {
+                var thumb = new Bitmap(size, size);
+                using (Graphics g = Graphics.FromImage(thumb))
+                {
+                    g.Clear(Color.White);
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    float scale = Math.Min((float)size / source.Width, (float)size / source.Height);
+                    int w = Math.Max(1, (int)(source.Width * scale));
+                    int h = Math.Max(1, (int)(source.Height * scale));
+                    g.DrawImage(source, new Rectangle((size - w) / 2, (size - h) / 2, w, h));
+                }
+                return thumb;
+            }
+        }
+
+        private static string IconKeyOf(FileEntry entry)
+        {
+            if (entry == null)
+            {
+                return "info";
+            }
+            switch (entry.Kind)
+            {
+                case EntryKind.Pdf: return "pdf";
+                case EntryKind.Docx: return "word";
+                case EntryKind.Text: return "text";
+                case EntryKind.Image: return "image";
+                default: return "file";
+            }
+        }
+
+        #endregion
+
+        #region 内部类型
+
+        private enum EntryKind
+        {
+            Text = 0,
+            Pdf = 1,
+            Docx = 2,
+            Image = 3,
+            Other = 4
+        }
+
+        private sealed class FileEntry
+        {
+            public string Name;
+            public string FullPath;
+            public EntryKind Kind;
+            public long Size;
+            public DateTime Modified;
+            public string ThumbKey;
+
+            public string IconKey
+            {
+                get
+                {
+                    if (Kind == EntryKind.Image && !string.IsNullOrEmpty(ThumbKey))
+                    {
+                        return ThumbKey;
+                    }
+                    return IconKeyOf(this);
+                }
+            }
+
+            public string TypeText
+            {
+                get
+                {
+                    switch (Kind)
+                    {
+                        case EntryKind.Pdf: return "PDF";
+                        case EntryKind.Docx: return "Word";
+                        case EntryKind.Text: return "文本";
+                        case EntryKind.Image: return "图片";
+                        default: return "其他";
+                    }
+                }
+            }
+
+            public string SizeText
+            {
+                get
+                {
+                    if (Size < 1024) return Size.ToString("0") + " B";
+                    if (Size < 1024 * 1024) return (Size / 1024d).ToString("0.0") + " KB";
+                    return (Size / 1024d / 1024d).ToString("0.0") + " MB";
+                }
+            }
+        }
+
+        /// <summary>可获取焦点的 PictureBox，使鼠标滚轮缩放能够生效。</summary>
+        private sealed class ZoomPictureBox : PictureBox
+        {
+            public ZoomPictureBox()
+            {
+                SetStyle(ControlStyles.Selectable, true);
+                TabStop = true;
+            }
+
+            protected override void OnMouseDown(MouseEventArgs e)
+            {
+                Focus();
+                base.OnMouseDown(e);
+            }
+        }
+
+        private sealed class FlatColorTable : ProfessionalColorTable
+        {
+            public override Color ToolStripGradientBegin { get { return Color.White; } }
+            public override Color ToolStripGradientMiddle { get { return Color.White; } }
+            public override Color ToolStripGradientEnd { get { return Color.White; } }
+            public override Color ToolStripBorder { get { return Color.FromArgb(228, 232, 238); } }
+            public override Color ButtonSelectedHighlight { get { return Color.FromArgb(232, 241, 252); } }
+            public override Color ButtonSelectedBorder { get { return Color.FromArgb(196, 218, 240); } }
+            public override Color ButtonPressedHighlight { get { return Color.FromArgb(214, 232, 250); } }
+            public override Color ButtonCheckedGradientBegin { get { return Color.FromArgb(232, 241, 252); } }
+            public override Color ButtonCheckedGradientEnd { get { return Color.FromArgb(232, 241, 252); } }
+            public override Color MenuBorder { get { return Color.FromArgb(220, 226, 234); } }
+        }
+
+        #endregion
+    }
+
+    /// <summary>用 GDI+ 现场绘制的工具栏图标，避免依赖图片资源文件。</summary>
+    internal static class UiIcons
+    {
+        public static Bitmap Create(string kind, int size)
+        {
+            var bitmap = new Bitmap(size, size, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(bitmap))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+
+                Color ink = Color.FromArgb(52, 72, 94);
+                Color soft = Color.FromArgb(120, 138, 158);
+                Color accent = Color.FromArgb(27, 143, 243);
+
+                float s = size;
+                float pad = s * 0.14f;
+
+                using (var pen = new Pen(ink, Math.Max(1.2f, s * 0.075f)))
+                using (var thin = new Pen(soft, Math.Max(1f, s * 0.06f)))
+                using (var accentPen = new Pen(accent, Math.Max(1.2f, s * 0.075f)))
+                using (var softBrush = new SolidBrush(Color.FromArgb(36, 120, 150, 190)))
+                using (var paperBrush = new SolidBrush(Color.White))
+                using (var accentBrush = new SolidBrush(accent))
+                {
+                    pen.StartCap = LineCap.Round;
+                    pen.EndCap = LineCap.Round;
+                    pen.LineJoin = LineJoin.Round;
+                    thin.StartCap = LineCap.Round;
+                    thin.EndCap = LineCap.Round;
+                    accentPen.StartCap = LineCap.Round;
+                    accentPen.EndCap = LineCap.Round;
+                    accentPen.LineJoin = LineJoin.Round;
+
+                    switch (kind)
+                    {
+                        case "print":
+                            DrawPrinter(g, s, pen, paperBrush, ink);
+                            break;
+
+                        case "preview":
+                            DrawPrinter(g, s, pen, paperBrush, ink);
+                            DrawMagnifier(g, s, accentPen, s * 0.55f, s * 0.55f, s * 0.20f, 0);
+                            break;
+
+                        case "page":
+                        {
+                            DrawPage(g, s, pen, paperBrush, ink, thin, 3);
+                            using (var dotBrush = new SolidBrush(accent))
+                            {
+                                g.FillEllipse(dotBrush, s * 0.62f, s * 0.62f, s * 0.24f, s * 0.24f);
+                            }
+                            break;
+                        }
+
+                        case "open":
+                            DrawFolder(g, s, pen, softBrush, ink);
+                            g.DrawLine(accentPen, s * 0.50f, s * 0.50f, s * 0.50f, s * 0.80f);
+                            g.DrawLines(accentPen, new[]
+                            {
+                                new PointF(s * 0.38f, s * 0.70f),
+                                new PointF(s * 0.50f, s * 0.82f),
+                                new PointF(s * 0.62f, s * 0.70f)
+                            });
+                            break;
+
+                        case "zoomin":
+                            DrawMagnifier(g, s, accentPen, s * 0.44f, s * 0.44f, s * 0.28f, 1);
+                            break;
+
+                        case "zoomout":
+                            DrawMagnifier(g, s, accentPen, s * 0.44f, s * 0.44f, s * 0.28f, 2);
+                            break;
+
+                        case "find":
+                            DrawMagnifier(g, s, pen, s * 0.44f, s * 0.44f, s * 0.28f, 0);
+                            break;
+
+                        case "fit":
+                        {
+                            var rect = new RectangleF(pad + s * 0.02f, pad + s * 0.10f, s - pad * 2 - s * 0.04f, s - pad * 2 - s * 0.20f);
+                            g.DrawRectangle(pen, rect.X, rect.Y, rect.Width, rect.Height);
+                            g.DrawLine(pen, rect.Left + rect.Width * 0.30f, rect.Top + rect.Height * 0.30f, rect.Left + rect.Width * 0.30f, rect.Top);
+                            g.DrawLine(pen, rect.Left + rect.Width * 0.30f, rect.Top + rect.Height * 0.30f, rect.Left, rect.Top + rect.Height * 0.30f);
+                            g.DrawLine(pen, rect.Right - rect.Width * 0.30f, rect.Bottom - rect.Height * 0.30f, rect.Right - rect.Width * 0.30f, rect.Bottom);
+                            g.DrawLine(pen, rect.Right - rect.Width * 0.30f, rect.Bottom - rect.Height * 0.30f, rect.Right, rect.Bottom - rect.Height * 0.30f);
+                            break;
+                        }
+
+                        case "actual":
+                        {
+                            using (var textFont = new Font("Segoe UI", s * 0.40f, FontStyle.Bold, GraphicsUnit.Pixel))
+                            using (var textBrush = new SolidBrush(ink))
+                            using (var format = new StringFormat())
+                            {
+                                format.Alignment = StringAlignment.Center;
+                                format.LineAlignment = StringAlignment.Center;
+                                g.DrawString("1:1", textFont, textBrush, new RectangleF(0, 0, s, s), format);
+                            }
+                            break;
+                        }
+
+                        case "prev":
+                            g.DrawLines(pen, new[]
+                            {
+                                new PointF(s * 0.62f, s * 0.26f),
+                                new PointF(s * 0.38f, s * 0.50f),
+                                new PointF(s * 0.62f, s * 0.74f)
+                            });
+                            g.DrawLine(accentPen, s * 0.28f, s * 0.26f, s * 0.28f, s * 0.74f);
+                            break;
+
+                        case "next":
+                            g.DrawLines(pen, new[]
+                            {
+                                new PointF(s * 0.38f, s * 0.26f),
+                                new PointF(s * 0.62f, s * 0.50f),
+                                new PointF(s * 0.38f, s * 0.74f)
+                            });
+                            g.DrawLine(accentPen, s * 0.72f, s * 0.26f, s * 0.72f, s * 0.74f);
+                            break;
+
+                        case "copy":
+                            g.FillRectangle(paperBrush, s * 0.20f, s * 0.20f, s * 0.44f, s * 0.52f);
+                            g.DrawRectangle(pen, s * 0.20f, s * 0.20f, s * 0.44f, s * 0.52f);
+                            g.FillRectangle(paperBrush, s * 0.36f, s * 0.34f, s * 0.44f, s * 0.48f);
+                            g.DrawRectangle(pen, s * 0.36f, s * 0.34f, s * 0.44f, s * 0.48f);
+                            break;
+
+                        case "export":
+                            g.DrawLine(pen, s * 0.50f, s * 0.18f, s * 0.50f, s * 0.60f);
+                            g.DrawLines(pen, new[]
+                            {
+                                new PointF(s * 0.34f, s * 0.46f),
+                                new PointF(s * 0.50f, s * 0.62f),
+                                new PointF(s * 0.66f, s * 0.46f)
+                            });
+                            g.DrawLines(pen, new[]
+                            {
+                                new PointF(s * 0.22f, s * 0.70f),
+                                new PointF(s * 0.22f, s * 0.84f),
+                                new PointF(s * 0.78f, s * 0.84f),
+                                new PointF(s * 0.78f, s * 0.70f)
+                            });
+                            break;
+
+                        case "refresh":
+                            g.DrawArc(accentPen, s * 0.20f, s * 0.20f, s * 0.60f, s * 0.60f, 40f, 280f);
+                            g.DrawLines(accentPen, new[]
+                            {
+                                new PointF(s * 0.62f, s * 0.20f),
+                                new PointF(s * 0.80f, s * 0.24f),
+                                new PointF(s * 0.74f, s * 0.42f)
+                            });
+                            break;
+
+                        case "info":
+                            g.DrawEllipse(accentPen, s * 0.14f, s * 0.14f, s * 0.72f, s * 0.72f);
+                            g.FillEllipse(accentBrush, s * 0.45f, s * 0.28f, s * 0.11f, s * 0.11f);
+                            g.DrawLine(accentPen, s * 0.50f, s * 0.46f, s * 0.50f, s * 0.70f);
+                            break;
+
+                        case "pdf":
+                        {
+                            DrawPage(g, s, pen, paperBrush, ink, thin, 2);
+                            using (var textFont = new Font("Segoe UI", s * 0.26f, FontStyle.Bold, GraphicsUnit.Pixel))
+                            using (var textBrush = new SolidBrush(Color.FromArgb(214, 69, 65)))
+                            {
+                                g.DrawString("PDF", textFont, textBrush, s * 0.16f, s * 0.56f);
+                            }
+                            break;
+                        }
+
+                        case "word":
+                        {
+                            DrawPage(g, s, pen, paperBrush, ink, thin, 2);
+                            using (var textFont = new Font("Segoe UI", s * 0.24f, FontStyle.Bold, GraphicsUnit.Pixel))
+                            using (var textBrush = new SolidBrush(Color.FromArgb(45, 110, 200)))
+                            {
+                                g.DrawString("DOC", textFont, textBrush, s * 0.16f, s * 0.57f);
+                            }
+                            break;
+                        }
+
+                        case "text":
+                            DrawPage(g, s, pen, paperBrush, ink, thin, 4);
+                            break;
+
+                        case "image":
+                            g.FillRectangle(paperBrush, s * 0.16f, s * 0.20f, s * 0.68f, s * 0.60f);
+                            g.DrawRectangle(pen, s * 0.16f, s * 0.20f, s * 0.68f, s * 0.60f);
+                            g.FillEllipse(accentBrush, s * 0.30f, s * 0.30f, s * 0.12f, s * 0.12f);
+                            g.DrawLines(pen, new[]
+                            {
+                                new PointF(s * 0.22f, s * 0.74f),
+                                new PointF(s * 0.44f, s * 0.48f),
+                                new PointF(s * 0.60f, s * 0.68f),
+                                new PointF(s * 0.70f, s * 0.56f),
+                                new PointF(s * 0.78f, s * 0.74f)
+                            });
+                            break;
+
+                        default:
+                            DrawPage(g, s, pen, paperBrush, ink, thin, 3);
+                            break;
+                    }
+                }
+            }
+            return bitmap;
+        }
+
+        private static void DrawPrinter(Graphics g, float s, Pen pen, Brush paperBrush, Color ink)
+        {
+            // 进纸
+            var top = new RectangleF(s * 0.28f, s * 0.12f, s * 0.44f, s * 0.26f);
+            g.FillRectangle(paperBrush, top);
+            g.DrawRectangle(pen, top.X, top.Y, top.Width, top.Height);
+
+            // 机身
+            var body = new RectangleF(s * 0.14f, s * 0.36f, s * 0.72f, s * 0.28f);
+            using (var brush = new SolidBrush(Color.FromArgb(232, 244, 253)))
+            {
+                g.FillRectangle(brush, body);
+            }
+            g.DrawRectangle(pen, body.X, body.Y, body.Width, body.Height);
+
+            // 出纸
+            var bottom = new RectangleF(s * 0.30f, s * 0.62f, s * 0.40f, s * 0.26f);
+            g.FillRectangle(paperBrush, bottom);
+            g.DrawRectangle(pen, bottom.X, bottom.Y, bottom.Width, bottom.Height);
+            g.DrawLine(pen, s * 0.40f, s * 0.74f, s * 0.60f, s * 0.74f);
+            g.DrawLine(pen, s * 0.40f, s * 0.80f, s * 0.56f, s * 0.80f);
+        }
+
+        private static void DrawPage(Graphics g, float s, Pen pen, Brush paperBrush, Color ink, Pen thin, int lines)
+        {
+            var page = new RectangleF(s * 0.20f, s * 0.12f, s * 0.58f, s * 0.76f);
+            g.FillRectangle(paperBrush, page);
+            g.DrawRectangle(pen, page.X, page.Y, page.Width, page.Height);
+            for (int i = 0; i < lines; i++)
+            {
+                float y = page.Y + s * 0.20f + i * s * 0.14f;
+                if (y > page.Bottom - s * 0.08f) break;
+                g.DrawLine(thin, page.X + s * 0.08f, y, page.Right - s * 0.08f, y);
+            }
+        }
+
+        private static void DrawFolder(Graphics g, float s, Pen pen, Brush brush, Color ink)
+        {
+            using (var path = new GraphicsPath())
+            {
+                path.AddLine(s * 0.14f, s * 0.34f, s * 0.40f, s * 0.34f);
+                path.AddLine(s * 0.40f, s * 0.34f, s * 0.48f, s * 0.26f);
+                path.AddLine(s * 0.48f, s * 0.26f, s * 0.86f, s * 0.26f);
+                path.AddLine(s * 0.86f, s * 0.26f, s * 0.86f, s * 0.76f);
+                path.AddLine(s * 0.86f, s * 0.76f, s * 0.14f, s * 0.76f);
+                path.CloseFigure();
+                g.FillPath(brush, path);
+                g.DrawPath(pen, path);
+            }
+        }
+
+        private static void DrawMagnifier(Graphics g, float s, Pen pen, float cx, float cy, float radius, int marks)
+        {
+            g.DrawEllipse(pen, cx - radius, cy - radius, radius * 2, radius * 2);
+            g.DrawLine(pen, cx + radius * 0.72f, cy + radius * 0.72f, cx + radius * 1.55f, cy + radius * 1.55f);
+
+            if (marks == 1 || marks == 2)
+            {
+                g.DrawLine(pen, cx - radius * 0.5f, cy, cx + radius * 0.5f, cy);
+            }
+            if (marks == 1)
+            {
+                g.DrawLine(pen, cx, cy - radius * 0.5f, cx, cy + radius * 0.5f);
+            }
+        }
+    }
+
+    #region PDF 预览（系统 IPreviewHandler 封装）
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct PreviewRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+
+        public PreviewRect(int width, int height)
+        {
+            Left = 0;
+            Top = 0;
+            Right = width;
+            Bottom = height;
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct PreviewMsg
+    {
+        public IntPtr hwnd;
+        public uint message;
+        public IntPtr wParam;
+        public IntPtr lParam;
+        public uint time;
+        public int x;
+        public int y;
+    }
+
+    [ComImport]
+    [Guid("8895b1c6-b41f-4c1c-a562-0d564250836f")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IPreviewHandler
+    {
+        void SetWindow(IntPtr hwnd, ref PreviewRect rect);
+        void SetRect(ref PreviewRect rect);
+        void DoPreview();
+        void Unload();
+        void SetFocus();
+        void QueryFocus(out IntPtr phwnd);
+        [PreserveSig]
+        int TranslateAccelerator(ref PreviewMsg pmsg);
+    }
+
+    [ComImport]
+    [Guid("b7d14566-0509-4cce-a71f-0a554233bd9b")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IInitializeWithFile
+    {
+        void Initialize([MarshalAs(UnmanagedType.LPWStr)] string filePath, uint mode);
+    }
+
+    /// <summary>
+    /// 把系统为某个扩展名注册的预览处理程序（资源管理器预览窗格用的那套 COM 组件）
+    /// 挂到本进程的窗口句柄上，从而在 Panel 内直接显示 PDF 页面。
+    /// </summary>
+    internal sealed class PdfPreviewHost
+    {
+        private const string PreviewHandlerShellExKey = "{8895b1c6-b41f-4c1c-a562-0d564250836f}";
+        private const uint StgmRead = 0;
+
+        private IPreviewHandler _handler;
+        private object _comObject;
+
+        public bool IsActive
+        {
+            get { return _handler != null; }
+        }
+
+        public bool Open(string filePath, IntPtr hostHandle, Size size, out string error)
+        {
+            error = null;
+            Close();
+
+            if (hostHandle == IntPtr.Zero)
+            {
+                error = "宿主窗口尚未创建";
+                return false;
+            }
+
+            try
+            {
+                Guid clsid;
+                if (!TryGetHandlerClsid(filePath, out clsid))
+                {
+                    error = "系统未注册该类型的预览组件";
+                    return false;
+                }
+
+                Type comType = Type.GetTypeFromCLSID(clsid, true);
+                if (comType == null)
+                {
+                    error = "无法加载预览组件";
+                    return false;
+                }
+
+                _comObject = Activator.CreateInstance(comType);
+
+                var initializer = _comObject as IInitializeWithFile;
+                if (initializer == null)
+                {
+                    error = "预览组件不支持按文件初始化";
+                    Close();
+                    return false;
+                }
+                initializer.Initialize(filePath, StgmRead);
+
+                _handler = _comObject as IPreviewHandler;
+                if (_handler == null)
+                {
+                    error = "预览组件接口不匹配";
+                    Close();
+                    return false;
+                }
+
+                var rect = new PreviewRect(size.Width, size.Height);
+                _handler.SetWindow(hostHandle, ref rect);
+                _handler.SetRect(ref rect);
+                _handler.DoPreview();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                Close();
+                return false;
+            }
+        }
+
+        public void SetRect(Size size)
+        {
+            if (_handler == null)
+            {
+                return;
+            }
+            try
+            {
+                var rect = new PreviewRect(Math.Max(1, size.Width), Math.Max(1, size.Height));
+                _handler.SetRect(ref rect);
+            }
+            catch
+            {
+                // 缩放失败不影响预览
+            }
+        }
+
+        public void Close()
+        {
+            if (_handler != null)
+            {
+                try { _handler.Unload(); }
+                catch { }
+                _handler = null;
+            }
+            if (_comObject != null)
+            {
+                try { Marshal.FinalReleaseComObject(_comObject); }
+                catch { }
+                _comObject = null;
+            }
+        }
+
+        private static bool TryGetHandlerClsid(string filePath, out Guid clsid)
+        {
+            clsid = Guid.Empty;
+            string extension = Path.GetExtension(filePath).ToLowerInvariant();
+            if (string.IsNullOrEmpty(extension))
+            {
+                return false;
+            }
+
+            using (RegistryKey key = Registry.ClassesRoot.OpenSubKey(
+                extension + "\\ShellEx\\" + PreviewHandlerShellExKey))
+            {
+                if (key == null)
+                {
+                    return false;
+                }
+                string value = Convert.ToString(key.GetValue(null));
+                return Guid.TryParse(value, out clsid);
+            }
+        }
+    }
+
+    #endregion
+}
