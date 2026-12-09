@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
   <PropertyGroup>
@@ -68,16 +68,25 @@
     <Reference Include="System.Runtime.WindowsRuntime" />
     <Reference Include="System.Runtime" />
     <Reference Include="System.ObjectModel" />
-    <Reference Include="System.Runtime.Extensions" />    <Reference Include="System.Drawing" />
+    <Reference Include="System.Runtime.Extensions" />
+    <Reference Include="System.Drawing" />
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.IO.Compression" />
     <Reference Include="System.IO.Compression.FileSystem" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Class1.cs" />
+    <Compile Include="Config\RuntimeSettings.cs" />
+    <Compile Include="Config\SettingsConfigHelper.cs" />
     <Compile Include="Document\DocumentCatalog.cs" />
     <Compile Include="Document\DocumentReader.cs" />
     <Compile Include="Document\PdfViewer.cs" />
+    <Compile Include="Document\PrintPreviewForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="Document\PrintPreviewForm.Designer.cs">
+      <DependentUpon>PrintPreviewForm.cs</DependentUpon>
+    </Compile>
     <Compile Include="Document\PrintService.cs" />
     <Compile Include="Document\ProjectIntro.cs" />
     <Compile Include="Document\TextHighlighter.cs" />
@@ -90,6 +99,11 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="packages.config" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Document\PrintPreviewForm.resx">
+      <DependentUpon>PrintPreviewForm.cs</DependentUpon>
+    </EmbeddedResource>
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

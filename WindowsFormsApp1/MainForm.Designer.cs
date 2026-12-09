@@ -47,11 +47,11 @@
             this.toolStripLabel3 = new System.Windows.Forms.ToolStripLabel();
             this.toolStripSeparator3 = new System.Windows.Forms.ToolStripSeparator();
             this.toolStripLabel4 = new System.Windows.Forms.ToolStripLabel();
-            this.Stopbutton = new System.Windows.Forms.Button();
             this.toolStripLabel5 = new System.Windows.Forms.ToolStripLabel();
             this.toolStripLabel6 = new System.Windows.Forms.ToolStripLabel();
             this.toolStripLabel7 = new System.Windows.Forms.ToolStripLabel();
             this.toolStripLabel8 = new System.Windows.Forms.ToolStripLabel();
+            this.Stopbutton = new System.Windows.Forms.Button();
             this.toolStrip1.SuspendLayout();
             this.SuspendLayout();
             // 
@@ -101,6 +101,7 @@
             this.SettingPagebutton.TabIndex = 4;
             this.SettingPagebutton.Text = "设置页面";
             this.SettingPagebutton.UseVisualStyleBackColor = true;
+            this.SettingPagebutton.Click += new System.EventHandler(this.SettingPagebutton_Click);
             // 
             // Alarmbutton
             // 
@@ -216,15 +217,6 @@
             this.toolStripLabel4.Size = new System.Drawing.Size(142, 24);
             this.toolStripLabel4.Text = "toolStripLabel4";
             // 
-            // Stopbutton
-            // 
-            this.Stopbutton.Location = new System.Drawing.Point(1599, 55);
-            this.Stopbutton.Name = "Stopbutton";
-            this.Stopbutton.Size = new System.Drawing.Size(160, 100);
-            this.Stopbutton.TabIndex = 12;
-            this.Stopbutton.Text = "停止";
-            this.Stopbutton.UseVisualStyleBackColor = true;
-            // 
             // toolStripLabel5
             // 
             this.toolStripLabel5.Name = "toolStripLabel5";
@@ -248,6 +240,16 @@
             this.toolStripLabel8.Name = "toolStripLabel8";
             this.toolStripLabel8.Size = new System.Drawing.Size(142, 24);
             this.toolStripLabel8.Text = "toolStripLabel8";
+            // 
+            // Stopbutton
+            // 
+            this.Stopbutton.Location = new System.Drawing.Point(1599, 55);
+            this.Stopbutton.Name = "Stopbutton";
+            this.Stopbutton.Size = new System.Drawing.Size(160, 100);
+            this.Stopbutton.TabIndex = 12;
+            this.Stopbutton.Text = "停止";
+            this.Stopbutton.UseVisualStyleBackColor = true;
+            this.Stopbutton.Click += new System.EventHandler(this.Stopbutton_Click);
             // 
             // MainForm
             // 

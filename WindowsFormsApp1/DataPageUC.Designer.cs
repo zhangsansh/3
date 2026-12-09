@@ -28,18 +28,148 @@
         /// </summary>
         private void InitializeComponent()
         {
+            this.splitContainer1 = new System.Windows.Forms.SplitContainer();
+            this.EnergySavingStatisticsUCbutton = new System.Windows.Forms.Button();
+            this.VisionCPKUCbutton = new System.Windows.Forms.Button();
+            this.HistoricalStatisticsUCbutton = new System.Windows.Forms.Button();
+            this.CylinderStatisticsUCbutton = new System.Windows.Forms.Button();
+            this.FixtureStatisticsUCbutton = new System.Windows.Forms.Button();
+            this.OEEChartUCbutton = new System.Windows.Forms.Button();
+            this.TimeStatisticsUCbutton = new System.Windows.Forms.Button();
+            this.MaterialScrapStatisticsUCbutton = new System.Windows.Forms.Button();
+            this.OutputStatisticsUCbutton = new System.Windows.Forms.Button();
+            ((System.ComponentModel.ISupportInitialize)(this.splitContainer1)).BeginInit();
+            this.splitContainer1.Panel1.SuspendLayout();
+            this.splitContainer1.SuspendLayout();
             this.SuspendLayout();
+            // 
+            // splitContainer1
+            // 
+            this.splitContainer1.Dock = System.Windows.Forms.DockStyle.Fill;
+            this.splitContainer1.Location = new System.Drawing.Point(0, 0);
+            this.splitContainer1.Name = "splitContainer1";
+            // 
+            // splitContainer1.Panel1
+            // 
+            this.splitContainer1.Panel1.Controls.Add(this.EnergySavingStatisticsUCbutton);
+            this.splitContainer1.Panel1.Controls.Add(this.VisionCPKUCbutton);
+            this.splitContainer1.Panel1.Controls.Add(this.HistoricalStatisticsUCbutton);
+            this.splitContainer1.Panel1.Controls.Add(this.CylinderStatisticsUCbutton);
+            this.splitContainer1.Panel1.Controls.Add(this.FixtureStatisticsUCbutton);
+            this.splitContainer1.Panel1.Controls.Add(this.OEEChartUCbutton);
+            this.splitContainer1.Panel1.Controls.Add(this.TimeStatisticsUCbutton);
+            this.splitContainer1.Panel1.Controls.Add(this.MaterialScrapStatisticsUCbutton);
+            this.splitContainer1.Panel1.Controls.Add(this.OutputStatisticsUCbutton);
+            this.splitContainer1.Size = new System.Drawing.Size(1746, 771);
+            this.splitContainer1.SplitterDistance = 197;
+            this.splitContainer1.TabIndex = 1;
+            // 
+            // EnergySavingStatisticsUCbutton
+            // 
+            this.EnergySavingStatisticsUCbutton.Location = new System.Drawing.Point(5, 611);
+            this.EnergySavingStatisticsUCbutton.Name = "EnergySavingStatisticsUCbutton";
+            this.EnergySavingStatisticsUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.EnergySavingStatisticsUCbutton.TabIndex = 31;
+            this.EnergySavingStatisticsUCbutton.Text = "节能统计";
+            this.EnergySavingStatisticsUCbutton.UseVisualStyleBackColor = true;
+            // 
+            // VisionCPKUCbutton
+            // 
+            this.VisionCPKUCbutton.Location = new System.Drawing.Point(1, 535);
+            this.VisionCPKUCbutton.Name = "VisionCPKUCbutton";
+            this.VisionCPKUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.VisionCPKUCbutton.TabIndex = 30;
+            this.VisionCPKUCbutton.Text = "视觉CPK";
+            this.VisionCPKUCbutton.UseVisualStyleBackColor = true;
+            // 
+            // HistoricalStatisticsUCbutton
+            // 
+            this.HistoricalStatisticsUCbutton.Location = new System.Drawing.Point(5, 459);
+            this.HistoricalStatisticsUCbutton.Name = "HistoricalStatisticsUCbutton";
+            this.HistoricalStatisticsUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.HistoricalStatisticsUCbutton.TabIndex = 29;
+            this.HistoricalStatisticsUCbutton.Text = "历史统计";
+            this.HistoricalStatisticsUCbutton.UseVisualStyleBackColor = true;
+            // 
+            // CylinderStatisticsUCbutton
+            // 
+            this.CylinderStatisticsUCbutton.Location = new System.Drawing.Point(4, 383);
+            this.CylinderStatisticsUCbutton.Name = "CylinderStatisticsUCbutton";
+            this.CylinderStatisticsUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.CylinderStatisticsUCbutton.TabIndex = 28;
+            this.CylinderStatisticsUCbutton.Text = "气缸统计";
+            this.CylinderStatisticsUCbutton.UseVisualStyleBackColor = true;
+            // 
+            // FixtureStatisticsUCbutton
+            // 
+            this.FixtureStatisticsUCbutton.Location = new System.Drawing.Point(4, 307);
+            this.FixtureStatisticsUCbutton.Name = "FixtureStatisticsUCbutton";
+            this.FixtureStatisticsUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.FixtureStatisticsUCbutton.TabIndex = 27;
+            this.FixtureStatisticsUCbutton.Text = "治具统计";
+            this.FixtureStatisticsUCbutton.UseVisualStyleBackColor = true;
+            // 
+            // OEEChartUCbutton
+            // 
+            this.OEEChartUCbutton.Location = new System.Drawing.Point(5, 231);
+            this.OEEChartUCbutton.Name = "OEEChartUCbutton";
+            this.OEEChartUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.OEEChartUCbutton.TabIndex = 26;
+            this.OEEChartUCbutton.Text = "OEE图表";
+            this.OEEChartUCbutton.UseVisualStyleBackColor = true;
+            // 
+            // TimeStatisticsUCbutton
+            // 
+            this.TimeStatisticsUCbutton.Location = new System.Drawing.Point(1, 155);
+            this.TimeStatisticsUCbutton.Name = "TimeStatisticsUCbutton";
+            this.TimeStatisticsUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.TimeStatisticsUCbutton.TabIndex = 25;
+            this.TimeStatisticsUCbutton.Text = "时间统计";
+            this.TimeStatisticsUCbutton.UseVisualStyleBackColor = true;
+            // 
+            // MaterialScrapStatisticsUCbutton
+            // 
+            this.MaterialScrapStatisticsUCbutton.Location = new System.Drawing.Point(5, 79);
+            this.MaterialScrapStatisticsUCbutton.Name = "MaterialScrapStatisticsUCbutton";
+            this.MaterialScrapStatisticsUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.MaterialScrapStatisticsUCbutton.TabIndex = 24;
+            this.MaterialScrapStatisticsUCbutton.Text = "抛料统计";
+            this.MaterialScrapStatisticsUCbutton.UseVisualStyleBackColor = true;
+            // 
+            // OutputStatisticsUCbutton
+            // 
+            this.OutputStatisticsUCbutton.Location = new System.Drawing.Point(4, 3);
+            this.OutputStatisticsUCbutton.Name = "OutputStatisticsUCbutton";
+            this.OutputStatisticsUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.OutputStatisticsUCbutton.TabIndex = 23;
+            this.OutputStatisticsUCbutton.Text = "产能统计";
+            this.OutputStatisticsUCbutton.UseVisualStyleBackColor = true;
             // 
             // DataPageUC
             // 
             this.AutoScaleDimensions = new System.Drawing.SizeF(9F, 18F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
+            this.Controls.Add(this.splitContainer1);
             this.Name = "DataPageUC";
             this.Size = new System.Drawing.Size(1746, 771);
+            this.splitContainer1.Panel1.ResumeLayout(false);
+            ((System.ComponentModel.ISupportInitialize)(this.splitContainer1)).EndInit();
+            this.splitContainer1.ResumeLayout(false);
             this.ResumeLayout(false);
 
         }
 
         #endregion
+
+        private System.Windows.Forms.SplitContainer splitContainer1;
+        private System.Windows.Forms.Button EnergySavingStatisticsUCbutton;
+        private System.Windows.Forms.Button VisionCPKUCbutton;
+        private System.Windows.Forms.Button HistoricalStatisticsUCbutton;
+        private System.Windows.Forms.Button CylinderStatisticsUCbutton;
+        private System.Windows.Forms.Button FixtureStatisticsUCbutton;
+        private System.Windows.Forms.Button OEEChartUCbutton;
+        private System.Windows.Forms.Button TimeStatisticsUCbutton;
+        private System.Windows.Forms.Button MaterialScrapStatisticsUCbutton;
+        private System.Windows.Forms.Button OutputStatisticsUCbutton;
     }
 }

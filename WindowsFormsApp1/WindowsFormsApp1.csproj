@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
   <PropertyGroup>
@@ -126,6 +126,48 @@
     </Compile>
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
+    <Compile Include="SettingPages\CloudAIJudgmentUC.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="SettingPages\CloudAIJudgmentUC.Designer.cs">
+      <DependentUpon>CloudAIJudgmentUC.cs</DependentUpon>
+    </Compile>
+    <Compile Include="SettingPages\CommunicationSettingsUC.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="SettingPages\CommunicationSettingsUC.Designer.cs">
+      <DependentUpon>CommunicationSettingsUC.cs</DependentUpon>
+    </Compile>
+    <Compile Include="SettingPages\FilmNumberSettingsUC.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="SettingPages\FilmNumberSettingsUC.Designer.cs">
+      <DependentUpon>FilmNumberSettingsUC.cs</DependentUpon>
+    </Compile>
+    <Compile Include="SettingPages\PositionSpeedUC.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="SettingPages\PositionSpeedUC.Designer.cs">
+      <DependentUpon>PositionSpeedUC.cs</DependentUpon>
+    </Compile>
+    <Compile Include="SettingPages\ProcessParametersUC.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="SettingPages\ProcessParametersUC.Designer.cs">
+      <DependentUpon>ProcessParametersUC.cs</DependentUpon>
+    </Compile>
+    <Compile Include="SettingPages\TimeSettingsUC.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="SettingPages\TimeSettingsUC.Designer.cs">
+      <DependentUpon>TimeSettingsUC.cs</DependentUpon>
+    </Compile>
+    <Compile Include="SettingPages\UploadSettingsUC.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="SettingPages\UploadSettingsUC.Designer.cs">
+      <DependentUpon>UploadSettingsUC.cs</DependentUpon>
+    </Compile>
     <Compile Include="SettingPageUC.cs">
       <SubType>UserControl</SubType>
     </Compile>
@@ -171,12 +213,27 @@
       <AutoGen>True</AutoGen>
       <DependentUpon>Resources.resx</DependentUpon>
     </Compile>
+    <EmbeddedResource Include="SettingPages\CloudAIJudgmentUC.resx">
+      <DependentUpon>CloudAIJudgmentUC.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="SettingPages\CommunicationSettingsUC.resx">
+      <DependentUpon>CommunicationSettingsUC.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="SettingPages\FilmNumberSettingsUC.resx">
+      <DependentUpon>FilmNumberSettingsUC.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="SettingPages\PositionSpeedUC.resx">
+      <DependentUpon>PositionSpeedUC.cs</DependentUpon>
+    </EmbeddedResource>
     <EmbeddedResource Include="SettingPageUC.resx">
       <DependentUpon>SettingPageUC.cs</DependentUpon>
     </EmbeddedResource>
     <EmbeddedResource Include="UserPageUC.resx">
       <DependentUpon>UserPageUC.cs</DependentUpon>
     </EmbeddedResource>
+    <None Include="SettingsConfig.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
     <None Include="packages.config" />
     <None Include="Properties\Settings.settings">
       <Generator>SettingsSingleFileGenerator</Generator>
@@ -208,7 +265,6 @@
     <Folder Include="IntroductionPages\" />
     <Folder Include="MonitoringPages\" />
     <Folder Include="OperationPages\" />
-    <Folder Include="SettingPages\" />
     <Folder Include="UserPages\" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />

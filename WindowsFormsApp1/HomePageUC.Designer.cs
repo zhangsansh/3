@@ -29,14 +29,14 @@
         private void InitializeComponent()
         {
             this.splitContainer1 = new System.Windows.Forms.SplitContainer();
-            this.MainFrombutton = new System.Windows.Forms.Button();
-            this.VKMainFormbutton = new System.Windows.Forms.Button();
-            this.OEEFormbutton = new System.Windows.Forms.Button();
-            this.DataFormbutton = new System.Windows.Forms.Button();
-            this.ContorFormlbutton = new System.Windows.Forms.Button();
-            this.ParamFormbutton = new System.Windows.Forms.Button();
-            this.TimeShowFormbutton = new System.Windows.Forms.Button();
             this.PHMFormbutton = new System.Windows.Forms.Button();
+            this.TimeShowFormbutton = new System.Windows.Forms.Button();
+            this.ParamFormbutton = new System.Windows.Forms.Button();
+            this.ContorFormlbutton = new System.Windows.Forms.Button();
+            this.DataFormbutton = new System.Windows.Forms.Button();
+            this.OEEFormbutton = new System.Windows.Forms.Button();
+            this.VKMainFormbutton = new System.Windows.Forms.Button();
+            this.MainFrombutton = new System.Windows.Forms.Button();
             ((System.ComponentModel.ISupportInitialize)(this.splitContainer1)).BeginInit();
             this.splitContainer1.Panel1.SuspendLayout();
             this.splitContainer1.SuspendLayout();
@@ -62,84 +62,84 @@
             this.splitContainer1.SplitterDistance = 197;
             this.splitContainer1.TabIndex = 0;
             // 
-            // MainFrombutton
-            // 
-            this.MainFrombutton.Location = new System.Drawing.Point(3, 81);
-            this.MainFrombutton.Name = "MainFrombutton";
-            this.MainFrombutton.Size = new System.Drawing.Size(190, 61);
-            this.MainFrombutton.TabIndex = 0;
-            this.MainFrombutton.Text = "主页面";
-            this.MainFrombutton.UseVisualStyleBackColor = true;
-            // 
-            // VKMainFormbutton
-            // 
-            this.VKMainFormbutton.Location = new System.Drawing.Point(4, 157);
-            this.VKMainFormbutton.Name = "VKMainFormbutton";
-            this.VKMainFormbutton.Size = new System.Drawing.Size(190, 61);
-            this.VKMainFormbutton.TabIndex = 1;
-            this.VKMainFormbutton.Text = "VK主页面";
-            this.VKMainFormbutton.UseVisualStyleBackColor = true;
-            // 
-            // OEEFormbutton
-            // 
-            this.OEEFormbutton.Location = new System.Drawing.Point(0, 233);
-            this.OEEFormbutton.Name = "OEEFormbutton";
-            this.OEEFormbutton.Size = new System.Drawing.Size(190, 61);
-            this.OEEFormbutton.TabIndex = 2;
-            this.OEEFormbutton.Text = "OEE记录";
-            this.OEEFormbutton.UseVisualStyleBackColor = true;
-            // 
-            // DataFormbutton
-            // 
-            this.DataFormbutton.Location = new System.Drawing.Point(4, 309);
-            this.DataFormbutton.Name = "DataFormbutton";
-            this.DataFormbutton.Size = new System.Drawing.Size(190, 61);
-            this.DataFormbutton.TabIndex = 3;
-            this.DataFormbutton.Text = "数据图表";
-            this.DataFormbutton.UseVisualStyleBackColor = true;
-            // 
-            // ContorFormlbutton
-            // 
-            this.ContorFormlbutton.Location = new System.Drawing.Point(3, 385);
-            this.ContorFormlbutton.Name = "ContorFormlbutton";
-            this.ContorFormlbutton.Size = new System.Drawing.Size(190, 61);
-            this.ContorFormlbutton.TabIndex = 4;
-            this.ContorFormlbutton.Text = "配件管控";
-            this.ContorFormlbutton.UseVisualStyleBackColor = true;
-            // 
-            // ParamFormbutton
-            // 
-            this.ParamFormbutton.Location = new System.Drawing.Point(4, 461);
-            this.ParamFormbutton.Name = "ParamFormbutton";
-            this.ParamFormbutton.Size = new System.Drawing.Size(190, 61);
-            this.ParamFormbutton.TabIndex = 5;
-            this.ParamFormbutton.Text = "参数管控";
-            this.ParamFormbutton.UseVisualStyleBackColor = true;
-            // 
-            // TimeShowFormbutton
-            // 
-            this.TimeShowFormbutton.Location = new System.Drawing.Point(3, 537);
-            this.TimeShowFormbutton.Name = "TimeShowFormbutton";
-            this.TimeShowFormbutton.Size = new System.Drawing.Size(190, 61);
-            this.TimeShowFormbutton.TabIndex = 6;
-            this.TimeShowFormbutton.Text = "时间明细";
-            this.TimeShowFormbutton.UseVisualStyleBackColor = true;
-            // 
             // PHMFormbutton
             // 
-            this.PHMFormbutton.Location = new System.Drawing.Point(0, 613);
+            this.PHMFormbutton.Location = new System.Drawing.Point(0, 535);
             this.PHMFormbutton.Name = "PHMFormbutton";
             this.PHMFormbutton.Size = new System.Drawing.Size(190, 61);
             this.PHMFormbutton.TabIndex = 7;
             this.PHMFormbutton.Text = "PHM记录";
             this.PHMFormbutton.UseVisualStyleBackColor = true;
             // 
-            // HomePageFrom
+            // TimeShowFormbutton
+            // 
+            this.TimeShowFormbutton.Location = new System.Drawing.Point(3, 459);
+            this.TimeShowFormbutton.Name = "TimeShowFormbutton";
+            this.TimeShowFormbutton.Size = new System.Drawing.Size(190, 61);
+            this.TimeShowFormbutton.TabIndex = 6;
+            this.TimeShowFormbutton.Text = "时间明细";
+            this.TimeShowFormbutton.UseVisualStyleBackColor = true;
+            // 
+            // ParamFormbutton
+            // 
+            this.ParamFormbutton.Location = new System.Drawing.Point(4, 383);
+            this.ParamFormbutton.Name = "ParamFormbutton";
+            this.ParamFormbutton.Size = new System.Drawing.Size(190, 61);
+            this.ParamFormbutton.TabIndex = 5;
+            this.ParamFormbutton.Text = "参数管控";
+            this.ParamFormbutton.UseVisualStyleBackColor = true;
+            // 
+            // ContorFormlbutton
+            // 
+            this.ContorFormlbutton.Location = new System.Drawing.Point(3, 307);
+            this.ContorFormlbutton.Name = "ContorFormlbutton";
+            this.ContorFormlbutton.Size = new System.Drawing.Size(190, 61);
+            this.ContorFormlbutton.TabIndex = 4;
+            this.ContorFormlbutton.Text = "配件管控";
+            this.ContorFormlbutton.UseVisualStyleBackColor = true;
+            // 
+            // DataFormbutton
+            // 
+            this.DataFormbutton.Location = new System.Drawing.Point(4, 231);
+            this.DataFormbutton.Name = "DataFormbutton";
+            this.DataFormbutton.Size = new System.Drawing.Size(190, 61);
+            this.DataFormbutton.TabIndex = 3;
+            this.DataFormbutton.Text = "数据图表";
+            this.DataFormbutton.UseVisualStyleBackColor = true;
+            // 
+            // OEEFormbutton
+            // 
+            this.OEEFormbutton.Location = new System.Drawing.Point(0, 155);
+            this.OEEFormbutton.Name = "OEEFormbutton";
+            this.OEEFormbutton.Size = new System.Drawing.Size(190, 61);
+            this.OEEFormbutton.TabIndex = 2;
+            this.OEEFormbutton.Text = "OEE记录";
+            this.OEEFormbutton.UseVisualStyleBackColor = true;
+            // 
+            // VKMainFormbutton
+            // 
+            this.VKMainFormbutton.Location = new System.Drawing.Point(4, 79);
+            this.VKMainFormbutton.Name = "VKMainFormbutton";
+            this.VKMainFormbutton.Size = new System.Drawing.Size(190, 61);
+            this.VKMainFormbutton.TabIndex = 1;
+            this.VKMainFormbutton.Text = "VK主页面";
+            this.VKMainFormbutton.UseVisualStyleBackColor = true;
+            // 
+            // MainFrombutton
+            // 
+            this.MainFrombutton.Location = new System.Drawing.Point(3, 3);
+            this.MainFrombutton.Name = "MainFrombutton";
+            this.MainFrombutton.Size = new System.Drawing.Size(190, 61);
+            this.MainFrombutton.TabIndex = 0;
+            this.MainFrombutton.Text = "主页面";
+            this.MainFrombutton.UseVisualStyleBackColor = true;
+            // 
+            // HomePageUC
             // 
             this.AutoScaleDimensions = new System.Drawing.SizeF(9F, 18F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
             this.Controls.Add(this.splitContainer1);
-            this.Name = "HomePageFrom";
+            this.Name = "HomePageUC";
             this.Size = new System.Drawing.Size(1746, 794);
             this.splitContainer1.Panel1.ResumeLayout(false);
             ((System.ComponentModel.ISupportInitialize)(this.splitContainer1)).EndInit();

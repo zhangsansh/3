@@ -46,8 +46,6 @@
             this.tsbOpen = new System.Windows.Forms.ToolStripButton();
             this.sep1 = new System.Windows.Forms.ToolStripSeparator();
             this.tsbPrint = new System.Windows.Forms.ToolStripButton();
-            this.tsbPreview = new System.Windows.Forms.ToolStripButton();
-            this.tsbPageSetup = new System.Windows.Forms.ToolStripButton();
             this.sep2 = new System.Windows.Forms.ToolStripSeparator();
             this.tsbZoomIn = new System.Windows.Forms.ToolStripButton();
             this.tsbZoomOut = new System.Windows.Forms.ToolStripButton();
@@ -223,10 +221,10 @@
             this.panelViewer.Controls.Add(this.panelPdf);
             this.panelViewer.Controls.Add(this.lblInfo);
             this.panelViewer.Dock = System.Windows.Forms.DockStyle.Fill;
-            this.panelViewer.Location = new System.Drawing.Point(0, 39);
+            this.panelViewer.Location = new System.Drawing.Point(0, 37);
             this.panelViewer.Name = "panelViewer";
             this.panelViewer.Padding = new System.Windows.Forms.Padding(12, 8, 12, 8);
-            this.panelViewer.Size = new System.Drawing.Size(733, 570);
+            this.panelViewer.Size = new System.Drawing.Size(733, 572);
             this.panelViewer.TabIndex = 1;
             // 
             // panelText
@@ -235,7 +233,7 @@
             this.panelText.Dock = System.Windows.Forms.DockStyle.Fill;
             this.panelText.Location = new System.Drawing.Point(12, 8);
             this.panelText.Name = "panelText";
-            this.panelText.Size = new System.Drawing.Size(709, 554);
+            this.panelText.Size = new System.Drawing.Size(709, 556);
             this.panelText.TabIndex = 0;
             // 
             // richTextBox1
@@ -246,7 +244,7 @@
             this.richTextBox1.Location = new System.Drawing.Point(0, 0);
             this.richTextBox1.Name = "richTextBox1";
             this.richTextBox1.ReadOnly = true;
-            this.richTextBox1.Size = new System.Drawing.Size(709, 554);
+            this.richTextBox1.Size = new System.Drawing.Size(709, 556);
             this.richTextBox1.TabIndex = 0;
             this.richTextBox1.Text = "";
             // 
@@ -257,7 +255,7 @@
             this.panelImage.Dock = System.Windows.Forms.DockStyle.Fill;
             this.panelImage.Location = new System.Drawing.Point(12, 8);
             this.panelImage.Name = "panelImage";
-            this.panelImage.Size = new System.Drawing.Size(709, 554);
+            this.panelImage.Size = new System.Drawing.Size(709, 556);
             this.panelImage.TabIndex = 1;
             this.panelImage.Visible = false;
             // 
@@ -275,7 +273,7 @@
             this.panelPdf.Dock = System.Windows.Forms.DockStyle.Fill;
             this.panelPdf.Location = new System.Drawing.Point(12, 8);
             this.panelPdf.Name = "panelPdf";
-            this.panelPdf.Size = new System.Drawing.Size(709, 554);
+            this.panelPdf.Size = new System.Drawing.Size(709, 556);
             this.panelPdf.TabIndex = 2;
             this.panelPdf.Visible = false;
             // 
@@ -285,7 +283,7 @@
             this.lblInfo.Font = new System.Drawing.Font("微软雅黑", 10F);
             this.lblInfo.Location = new System.Drawing.Point(12, 8);
             this.lblInfo.Name = "lblInfo";
-            this.lblInfo.Size = new System.Drawing.Size(709, 554);
+            this.lblInfo.Size = new System.Drawing.Size(709, 556);
             this.lblInfo.TabIndex = 3;
             this.lblInfo.Text = "请选择文件";
             this.lblInfo.TextAlign = System.Drawing.ContentAlignment.MiddleCenter;
@@ -298,8 +296,6 @@
             this.tsbOpen,
             this.sep1,
             this.tsbPrint,
-            this.tsbPreview,
-            this.tsbPageSetup,
             this.sep2,
             this.tsbZoomIn,
             this.tsbZoomOut,
@@ -319,56 +315,40 @@
             this.toolStrip1.Location = new System.Drawing.Point(0, 0);
             this.toolStrip1.Name = "toolStrip1";
             this.toolStrip1.Padding = new System.Windows.Forms.Padding(6, 2, 6, 2);
-            this.toolStrip1.Size = new System.Drawing.Size(733, 39);
+            this.toolStrip1.Size = new System.Drawing.Size(733, 37);
             this.toolStrip1.TabIndex = 0;
             // 
             // tsbOpen
             // 
             this.tsbOpen.DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text;
             this.tsbOpen.Name = "tsbOpen";
-            this.tsbOpen.Size = new System.Drawing.Size(50, 30);
+            this.tsbOpen.Size = new System.Drawing.Size(50, 28);
             this.tsbOpen.Text = "打开";
             this.tsbOpen.ToolTipText = "用系统默认程序打开（Ctrl+O）";
             // 
             // sep1
             // 
             this.sep1.Name = "sep1";
-            this.sep1.Size = new System.Drawing.Size(6, 35);
+            this.sep1.Size = new System.Drawing.Size(6, 33);
             // 
             // tsbPrint
             // 
             this.tsbPrint.DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text;
             this.tsbPrint.Name = "tsbPrint";
-            this.tsbPrint.Size = new System.Drawing.Size(50, 30);
-            this.tsbPrint.Text = "打印";
-            this.tsbPrint.ToolTipText = "打印当前内容（Ctrl+P）";
-            // 
-            // tsbPreview
-            // 
-            this.tsbPreview.DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text;
-            this.tsbPreview.Name = "tsbPreview";
-            this.tsbPreview.Size = new System.Drawing.Size(50, 30);
-            this.tsbPreview.Text = "预览";
-            this.tsbPreview.ToolTipText = "打印预览（Ctrl+Shift+P）";
-            // 
-            // tsbPageSetup
-            // 
-            this.tsbPageSetup.DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text;
-            this.tsbPageSetup.Name = "tsbPageSetup";
-            this.tsbPageSetup.Size = new System.Drawing.Size(86, 30);
-            this.tsbPageSetup.Text = "页面设置";
-            this.tsbPageSetup.ToolTipText = "纸张、页边距、横向/纵向";
+            this.tsbPrint.Size = new System.Drawing.Size(94, 28);
+            this.tsbPrint.Text = "打印/预览";
+            this.tsbPrint.ToolTipText = "打印中心：预览、打印、页面设置合一（Ctrl+P）";
             // 
             // sep2
             // 
             this.sep2.Name = "sep2";
-            this.sep2.Size = new System.Drawing.Size(6, 35);
+            this.sep2.Size = new System.Drawing.Size(6, 33);
             // 
             // tsbZoomIn
             // 
             this.tsbZoomIn.DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text;
             this.tsbZoomIn.Name = "tsbZoomIn";
-            this.tsbZoomIn.Size = new System.Drawing.Size(50, 30);
+            this.tsbZoomIn.Size = new System.Drawing.Size(50, 28);
             this.tsbZoomIn.Text = "放大";
             this.tsbZoomIn.ToolTipText = "放大图片";
             // 
@@ -376,7 +356,7 @@
             // 
             this.tsbZoomOut.DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text;
             this.tsbZoomOut.Name = "tsbZoomOut";
-            this.tsbZoomOut.Size = new System.Drawing.Size(50, 30);
+            this.tsbZoomOut.Size = new System.Drawing.Size(50, 28);
             this.tsbZoomOut.Text = "缩小";
             this.tsbZoomOut.ToolTipText = "缩小图片";
             // 
@@ -384,7 +364,7 @@
             // 
             this.tsbFit.DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text;
             this.tsbFit.Name = "tsbFit";
-            this.tsbFit.Size = new System.Drawing.Size(50, 30);
+            this.tsbFit.Size = new System.Drawing.Size(50, 28);
             this.tsbFit.Text = "适应";
             this.tsbFit.ToolTipText = "适应窗口大小";
             // 
@@ -392,20 +372,20 @@
             // 
             this.tsbActual.DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text;
             this.tsbActual.Name = "tsbActual";
-            this.tsbActual.Size = new System.Drawing.Size(40, 30);
+            this.tsbActual.Size = new System.Drawing.Size(40, 28);
             this.tsbActual.Text = "1:1";
             this.tsbActual.ToolTipText = "原始大小 100%";
             // 
             // sep3
             // 
             this.sep3.Name = "sep3";
-            this.sep3.Size = new System.Drawing.Size(6, 35);
+            this.sep3.Size = new System.Drawing.Size(6, 33);
             // 
             // tsbPrev
             // 
             this.tsbPrev.DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text;
             this.tsbPrev.Name = "tsbPrev";
-            this.tsbPrev.Size = new System.Drawing.Size(68, 30);
+            this.tsbPrev.Size = new System.Drawing.Size(68, 28);
             this.tsbPrev.Text = "上一项";
             this.tsbPrev.ToolTipText = "上一份资料（←）";
             // 
@@ -413,20 +393,20 @@
             // 
             this.tsbNext.DisplayStyle = System.Windows.Forms.ToolStripItemDisplayStyle.Text;
             this.tsbNext.Name = "tsbNext";
-            this.tsbNext.Size = new System.Drawing.Size(68, 30);
+            this.tsbNext.Size = new System.Drawing.Size(68, 28);
             this.tsbNext.Text = "下一项";
             this.tsbNext.ToolTipText = "下一份资料（→）";
             // 
             // sep4
             // 
             this.sep4.Name = "sep4";
-            this.sep4.Size = new System.Drawing.Size(6, 35);
+            this.sep4.Size = new System.Drawing.Size(6, 33);
             // 
             // tstbFind
             // 
             this.tstbFind.Font = new System.Drawing.Font("微软雅黑", 9F);
             this.tstbFind.Name = "tstbFind";
-            this.tstbFind.Size = new System.Drawing.Size(140, 31);
+            this.tstbFind.Size = new System.Drawing.Size(140, 33);
             this.tstbFind.ToolTipText = "输入要查找的文字（Ctrl+F）";
             // 
             // tsbFind
@@ -440,7 +420,7 @@
             // sep5
             // 
             this.sep5.Name = "sep5";
-            this.sep5.Size = new System.Drawing.Size(6, 23);
+            this.sep5.Size = new System.Drawing.Size(6, 33);
             // 
             // tsbCopy
             // 
@@ -552,8 +532,6 @@
         private System.Windows.Forms.ToolStripButton tsbOpen;
         private System.Windows.Forms.ToolStripSeparator sep1;
         private System.Windows.Forms.ToolStripButton tsbPrint;
-        private System.Windows.Forms.ToolStripButton tsbPreview;
-        private System.Windows.Forms.ToolStripButton tsbPageSetup;
         private System.Windows.Forms.ToolStripSeparator sep2;
         private System.Windows.Forms.ToolStripButton tsbZoomIn;
         private System.Windows.Forms.ToolStripButton tsbZoomOut;
