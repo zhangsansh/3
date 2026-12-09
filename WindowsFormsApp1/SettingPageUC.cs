@@ -150,9 +150,14 @@ namespace WindowsFormsApp1
                     // 表格用只读解锁，保持可滚动、可查看，只是不能改单元格
                     grid.ReadOnly = !editing;
                 }
+                else if (child is Button)
+                {
+                    // 「测试连接」这类纯读操作按钮用 Tag 标记，只读状态也允许点击
+                    child.Enabled = editing || object.Equals(child.Tag, "AlwaysEnabled");
+                }
                 else if (child is TextBox || child is ComboBox || child is NumericUpDown ||
                          child is CheckBox || child is RadioButton ||
-                         child is ListBox || child is DateTimePicker || child is Button)
+                         child is ListBox || child is DateTimePicker)
                 {
                     child.Enabled = editing;
                 }

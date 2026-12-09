@@ -94,11 +94,54 @@
       <DependentUpon>Form2.cs</DependentUpon>
     </Compile>
     <Compile Include="FormFactory.cs" />
+    <Compile Include="HomePages\CurveViewForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="HomePages\DataChartUC.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="HomePages\HomePageBase.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="HomePages\OeeRecordUC.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="HomePages\PageUi.cs" />
+    <Compile Include="HomePages\ParamControlUC.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="HomePages\PhmRecordUC.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="HomePages\SparePartUC.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="HomePages\TimeDetailUC.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="HomePages\VKMainUC.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
     <Compile Include="HomePageUC.cs">
       <SubType>UserControl</SubType>
     </Compile>
     <Compile Include="HomePageUC.Designer.cs">
       <DependentUpon>HomePageUC.cs</DependentUpon>
+    </Compile>
+    <!-- 生产执行：TCP 命令 / 绑码 / MES 对接（2026-12-11 基于 Helper + Entity 重写）
+         注意：这 7 项被 VS 保存工程冲掉过两次，报「MesSettings 找不到 / ProductionCenter 不存在」就是这个原因 -->
+    <Compile Include="Production\MesConfig.cs" />
+    <Compile Include="Production\MesGateway.cs" />
+    <Compile Include="Production\ProductionCenter.cs" />
+    <Compile Include="Production\TcpCommandServer.cs" />
+    <Compile Include="ProducePages\ProduceMonitorUC.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="ProducePages\BindCodeUC.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="ProducePages\MesSyncUC.cs">
+      <SubType>UserControl</SubType>
     </Compile>
     <Compile Include="IntroductionPageUC.cs">
       <SubType>UserControl</SubType>
@@ -189,6 +232,24 @@
     <EmbeddedResource Include="Form1.resx">
       <DependentUpon>Form1.cs</DependentUpon>
     </EmbeddedResource>
+    <EmbeddedResource Include="HomePages\DataChartUC.resx">
+      <DependentUpon>DataChartUC.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="HomePages\OeeRecordUC.resx">
+      <DependentUpon>OeeRecordUC.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="HomePages\ParamControlUC.resx">
+      <DependentUpon>ParamControlUC.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="HomePages\SparePartUC.resx">
+      <DependentUpon>SparePartUC.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="HomePages\TimeDetailUC.resx">
+      <DependentUpon>TimeDetailUC.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="HomePages\VKMainUC.resx">
+      <DependentUpon>VKMainUC.cs</DependentUpon>
+    </EmbeddedResource>
     <EmbeddedResource Include="HomePageUC.resx">
       <DependentUpon>HomePageUC.cs</DependentUpon>
     </EmbeddedResource>
@@ -203,6 +264,15 @@
     </EmbeddedResource>
     <EmbeddedResource Include="OpenrationPageUC.resx">
       <DependentUpon>OpenrationPageUC.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="ProducePages\BindCodeUC.resx">
+      <DependentUpon>BindCodeUC.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="ProducePages\MesSyncUC.resx">
+      <DependentUpon>MesSyncUC.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="ProducePages\ProduceMonitorUC.resx">
+      <DependentUpon>ProduceMonitorUC.cs</DependentUpon>
     </EmbeddedResource>
     <EmbeddedResource Include="Properties\Resources.resx">
       <Generator>ResXFileCodeGenerator</Generator>
@@ -261,7 +331,6 @@
   <ItemGroup>
     <Folder Include="AlarmPages\" />
     <Folder Include="DataPages\" />
-    <Folder Include="HomePages\" />
     <Folder Include="IntroductionPages\" />
     <Folder Include="MonitoringPages\" />
     <Folder Include="OperationPages\" />

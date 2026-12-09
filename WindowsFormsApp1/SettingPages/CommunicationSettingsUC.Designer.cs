@@ -68,7 +68,22 @@
             this.numOfflineCache = new System.Windows.Forms.NumericUpDown();
             this.lblAutoReconnect = new System.Windows.Forms.Label();
             this.chkAutoReconnect = new System.Windows.Forms.CheckBox();
+            this.lblGroupDb = new System.Windows.Forms.Label();
+            this.lblDbEnabled = new System.Windows.Forms.Label();
+            this.chkDbEnabled = new System.Windows.Forms.CheckBox();
+            this.lblDbFile = new System.Windows.Forms.Label();
+            this.panelDbFile = new System.Windows.Forms.FlowLayoutPanel();
+            this.txtDbFile = new System.Windows.Forms.TextBox();
+            this.btnDbBrowse = new System.Windows.Forms.Button();
+            this.lblDbAutoSync = new System.Windows.Forms.Label();
+            this.chkDbAutoSync = new System.Windows.Forms.CheckBox();
+            this.lblDbTimeout = new System.Windows.Forms.Label();
+            this.numDbTimeout = new System.Windows.Forms.NumericUpDown();
+            this.lblDbTest = new System.Windows.Forms.Label();
+            this.btnDbTest = new System.Windows.Forms.Button();
+            this.lblDbTestResult = new System.Windows.Forms.Label();
             this.tableLayout.SuspendLayout();
+            this.panelDbFile.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)(this.numPlcRack)).BeginInit();
             ((System.ComponentModel.ISupportInitialize)(this.numPlcSlot)).BeginInit();
             ((System.ComponentModel.ISupportInitialize)(this.numPlcPort)).BeginInit();
@@ -82,6 +97,7 @@
             ((System.ComponentModel.ISupportInitialize)(this.numListenPort)).BeginInit();
             ((System.ComponentModel.ISupportInitialize)(this.numMesPort)).BeginInit();
             ((System.ComponentModel.ISupportInitialize)(this.numOfflineCache)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.numDbTimeout)).BeginInit();
             this.SuspendLayout();
             // 
             // tableLayout
@@ -141,9 +157,28 @@
             this.tableLayout.Controls.Add(this.numOfflineCache, 1, 26);
             this.tableLayout.Controls.Add(this.lblAutoReconnect, 0, 27);
             this.tableLayout.Controls.Add(this.chkAutoReconnect, 1, 27);
+            this.tableLayout.Controls.Add(this.lblGroupDb, 0, 28);
+            this.tableLayout.Controls.Add(this.lblDbEnabled, 0, 29);
+            this.tableLayout.Controls.Add(this.chkDbEnabled, 1, 29);
+            this.tableLayout.Controls.Add(this.lblDbFile, 0, 30);
+            this.tableLayout.Controls.Add(this.panelDbFile, 1, 30);
+            this.tableLayout.Controls.Add(this.lblDbAutoSync, 0, 31);
+            this.tableLayout.Controls.Add(this.chkDbAutoSync, 1, 31);
+            this.tableLayout.Controls.Add(this.lblDbTimeout, 0, 32);
+            this.tableLayout.Controls.Add(this.numDbTimeout, 1, 32);
+            this.tableLayout.Controls.Add(this.lblDbTest, 0, 33);
+            this.tableLayout.Controls.Add(this.btnDbTest, 1, 33);
+            this.tableLayout.Controls.Add(this.lblDbTestResult, 0, 34);
             this.tableLayout.Dock = System.Windows.Forms.DockStyle.Top;
             this.tableLayout.Name = "tableLayout";
-            this.tableLayout.RowCount = 28;
+            this.tableLayout.RowCount = 35;
+            this.tableLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.AutoSize));
+            this.tableLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.AutoSize));
+            this.tableLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.AutoSize));
+            this.tableLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.AutoSize));
+            this.tableLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.AutoSize));
+            this.tableLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.AutoSize));
+            this.tableLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.AutoSize));
             this.tableLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.AutoSize));
             this.tableLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.AutoSize));
             this.tableLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.AutoSize));
@@ -190,7 +225,7 @@
             this.tableLayout.SetColumnSpan(this.lblHint, 2);
             this.lblHint.Name = "lblHint";
             this.lblHint.TabIndex = 2;
-            this.lblHint.Text = "IP 与端口是现场值，改错会导致连接失败；保存后重新建立连接才生效。";
+            this.lblHint.Text = "IP、端口与数据库文件是现场值，改错会导致连接失败；PLC/TCP 参数保存后重连生效，数据库设置需重启程序生效。";
             // 
             // lblGroupPlc
             // 
@@ -732,6 +767,129 @@
             this.chkAutoReconnect.TabIndex = 50;
             this.chkAutoReconnect.Text = "";
             // 
+            // lblGroupDb
+            // 
+            this.lblGroupDb.AutoSize = true;
+            this.lblGroupDb.Margin = new System.Windows.Forms.Padding(3, 10, 3, 4);
+            this.tableLayout.SetColumnSpan(this.lblGroupDb, 2);
+            this.lblGroupDb.Name = "lblGroupDb";
+            this.lblGroupDb.TabIndex = 51;
+            this.lblGroupDb.Text = "数据库";
+            // 
+            // lblDbEnabled
+            // 
+            this.lblDbEnabled.AutoSize = true;
+            this.lblDbEnabled.Name = "lblDbEnabled";
+            this.lblDbEnabled.TabIndex = 52;
+            this.lblDbEnabled.Text = "启用数据库";
+            // 
+            // chkDbEnabled
+            // 
+            this.chkDbEnabled.AutoSize = true;
+            this.chkDbEnabled.Name = "chkDbEnabled";
+            this.chkDbEnabled.TabIndex = 53;
+            this.chkDbEnabled.Text = "";
+            // 
+            // lblDbFile
+            // 
+            this.lblDbFile.AutoSize = true;
+            this.lblDbFile.Name = "lblDbFile";
+            this.lblDbFile.TabIndex = 54;
+            this.lblDbFile.Text = "数据库文件";
+            // 
+            // panelDbFile
+            // 
+            this.panelDbFile.AutoSize = true;
+            this.panelDbFile.AutoSizeMode = System.Windows.Forms.AutoSizeMode.GrowAndShrink;
+            this.panelDbFile.Controls.Add(this.txtDbFile);
+            this.panelDbFile.Controls.Add(this.btnDbBrowse);
+            this.panelDbFile.Margin = new System.Windows.Forms.Padding(3, 3, 3, 3);
+            this.panelDbFile.Name = "panelDbFile";
+            this.panelDbFile.WrapContents = false;
+            this.panelDbFile.TabIndex = 55;
+            // 
+            // txtDbFile
+            // 
+            this.txtDbFile.Name = "txtDbFile";
+            this.txtDbFile.Size = new System.Drawing.Size(420, 23);
+            this.txtDbFile.TabIndex = 0;
+            // 
+            // btnDbBrowse
+            // 
+            this.btnDbBrowse.Name = "btnDbBrowse";
+            this.btnDbBrowse.Size = new System.Drawing.Size(90, 25);
+            this.btnDbBrowse.TabIndex = 1;
+            this.btnDbBrowse.Text = "浏览...";
+            this.btnDbBrowse.UseVisualStyleBackColor = true;
+            // 
+            // lblDbAutoSync
+            // 
+            this.lblDbAutoSync.AutoSize = true;
+            this.lblDbAutoSync.Name = "lblDbAutoSync";
+            this.lblDbAutoSync.TabIndex = 56;
+            this.lblDbAutoSync.Text = "启动时自动建表";
+            // 
+            // chkDbAutoSync
+            // 
+            this.chkDbAutoSync.AutoSize = true;
+            this.chkDbAutoSync.Name = "chkDbAutoSync";
+            this.chkDbAutoSync.TabIndex = 57;
+            this.chkDbAutoSync.Text = "";
+            // 
+            // lblDbTimeout
+            // 
+            this.lblDbTimeout.AutoSize = true;
+            this.lblDbTimeout.Name = "lblDbTimeout";
+            this.lblDbTimeout.TabIndex = 58;
+            this.lblDbTimeout.Text = "连接超时 (s)";
+            // 
+            // numDbTimeout
+            // 
+            this.numDbTimeout.Maximum = new decimal(new int[] {
+            600,
+            0,
+            0,
+            0});
+            this.numDbTimeout.Minimum = new decimal(new int[] {
+            1,
+            0,
+            0,
+            0});
+            this.numDbTimeout.Name = "numDbTimeout";
+            this.numDbTimeout.Size = new System.Drawing.Size(120, 23);
+            this.numDbTimeout.TabIndex = 59;
+            this.numDbTimeout.Value = new decimal(new int[] {
+            15,
+            0,
+            0,
+            0});
+            // 
+            // lblDbTest
+            // 
+            this.lblDbTest.AutoSize = true;
+            this.lblDbTest.Name = "lblDbTest";
+            this.lblDbTest.TabIndex = 60;
+            this.lblDbTest.Text = "连接测试";
+            // 
+            // btnDbTest
+            // 
+            this.btnDbTest.Name = "btnDbTest";
+            this.btnDbTest.Size = new System.Drawing.Size(120, 28);
+            this.btnDbTest.TabIndex = 61;
+            this.btnDbTest.Text = "测试连接";
+            this.btnDbTest.UseVisualStyleBackColor = true;
+            // Tag 供 SettingPageUC 识别：只读状态下仍允许点击（纯读操作，不修改配置）
+            this.btnDbTest.Tag = "AlwaysEnabled";
+            // 
+            // lblDbTestResult
+            // 
+            this.lblDbTestResult.AutoSize = true;
+            this.lblDbTestResult.Margin = new System.Windows.Forms.Padding(3, 2, 3, 6);
+            this.tableLayout.SetColumnSpan(this.lblDbTestResult, 2);
+            this.lblDbTestResult.Name = "lblDbTestResult";
+            this.lblDbTestResult.TabIndex = 62;
+            this.lblDbTestResult.Text = "尚未测试";
+            // 
             // CommunicationSettingsUC
             // 
             this.AutoScaleDimensions = new System.Drawing.SizeF(6F, 12F);
@@ -740,6 +898,8 @@
             this.Controls.Add(this.tableLayout);
             this.Name = "CommunicationSettingsUC";
             this.Size = new System.Drawing.Size(1074, 800);
+            this.panelDbFile.ResumeLayout(false);
+            this.panelDbFile.PerformLayout();
             this.tableLayout.ResumeLayout(false);
             this.tableLayout.PerformLayout();
             ((System.ComponentModel.ISupportInitialize)(this.numPlcRack)).EndInit();
@@ -755,6 +915,7 @@
             ((System.ComponentModel.ISupportInitialize)(this.numListenPort)).EndInit();
             ((System.ComponentModel.ISupportInitialize)(this.numMesPort)).EndInit();
             ((System.ComponentModel.ISupportInitialize)(this.numOfflineCache)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.numDbTimeout)).EndInit();
             this.ResumeLayout(false);
             this.PerformLayout();
 
@@ -813,5 +974,19 @@
         private System.Windows.Forms.NumericUpDown numOfflineCache;
         private System.Windows.Forms.Label lblAutoReconnect;
         private System.Windows.Forms.CheckBox chkAutoReconnect;
+        private System.Windows.Forms.Label lblGroupDb;
+        private System.Windows.Forms.Label lblDbEnabled;
+        private System.Windows.Forms.CheckBox chkDbEnabled;
+        private System.Windows.Forms.Label lblDbFile;
+        private System.Windows.Forms.FlowLayoutPanel panelDbFile;
+        private System.Windows.Forms.TextBox txtDbFile;
+        private System.Windows.Forms.Button btnDbBrowse;
+        private System.Windows.Forms.Label lblDbAutoSync;
+        private System.Windows.Forms.CheckBox chkDbAutoSync;
+        private System.Windows.Forms.Label lblDbTimeout;
+        private System.Windows.Forms.NumericUpDown numDbTimeout;
+        private System.Windows.Forms.Label lblDbTest;
+        private System.Windows.Forms.Button btnDbTest;
+        private System.Windows.Forms.Label lblDbTestResult;
     }
 }

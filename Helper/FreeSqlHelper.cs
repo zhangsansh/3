@@ -99,6 +99,42 @@ namespace Helper
             }
         }
 
+        /// <summary>
+        /// 用指定连接串做一次轻量连通性测试，不替换当前全局实例，
+        /// 设置页「测试连接」用。测试成功后返回 null，失败返回错误描述。
+        /// </summary>
+        /// <param name="connStr">连接串，SQLite 形如 "Data Source=D:\xx\3.db;Default Timeout=15"</param>
+        /// <param name="dbType">数据库类型，默认 SQLite</param>
+        public static string TestConnection(string connStr, DataType dbType = DataType.Sqlite)
+        {
+            if (string.IsNullOrWhiteSpace(connStr)) return "连接字符串为空";
+
+            IFreeSql probe = null;
+            try
+            {
+                probe = new FreeSqlBuilder()
+                    .UseConnectionString(dbType, connStr)
+                    .UseAutoSyncStructure(false)
+                    .Build();
+
+                // SQLite / MySQL / SQL Server 都支持 select 1 这种最小探测
+                probe.Ado.ExecuteScalar("select 1");
+                return null;
+            }
+            catch (Exception ex)
+            {
+                return ex.GetType().Name + "：" + ex.Message;
+            }
+            finally
+            {
+                if (probe != null)
+                {
+                    try { probe.Dispose(); }
+                    catch { /* 探测实例释放失败不影响结果 */ }
+                }
+            }
+        }
+
         /// <summary>是否已初始化</summary>
         public static bool IsInitialized
         {

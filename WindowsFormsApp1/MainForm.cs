@@ -8,6 +8,7 @@ using Entity;
 using FreeSql;
 using Helper;
 using Helper.Config;
+using WindowsFormsApp1.Production;
 
 namespace WindowsFormsApp1
 {
@@ -18,9 +19,6 @@ namespace WindowsFormsApp1
     public partial class MainForm : Form
     {
         #region 常量与字段
-
-        /// <summary>SQLite 数据库文件名，随程序放在 bin 目录</summary>
-        private const string DbFileName = "3.db";
 
         /// <summary>状态刷新定时器：刷新在线状态、显示时间，掉线时自动停机</summary>
         private readonly System.Windows.Forms.Timer _statusTimer = new System.Windows.Forms.Timer();
@@ -41,6 +39,9 @@ namespace WindowsFormsApp1
         /// <summary>数据库是否就绪，未就绪时不允许开始生产</summary>
         private bool _dbReady;
 
+        /// <summary>本次实际连上的数据库文件（绝对路径），用于识别设置变更</summary>
+        private string _dbFileInUse = string.Empty;
+
         /// <summary>当前设备台账（tb_device 中第一条启用记录）</summary>
         private Device _currentDevice;
 
@@ -58,15 +59,95 @@ namespace WindowsFormsApp1
 
         #endregion
 
+        #region 窗口单例引用（统一由 FormFactory 创建与缓存）
+
+        /*
+         * 所有页面都不再 new，也不在主窗体里各自存一份私有字段，
+         * 而是统一从 FormFactory.GetInstance<T>() 取「进程级单例」：
+         *   - 同一类型全程序只有一个实例，主窗体、子页面、弹窗取到的都是同一个对象；
+         *   - 静态属性只做转发，不持有状态，实例的生命周期完全由 FormFactory 管理；
+         *   - MainForm 关闭时调用 FormFactory.CloseAll() 统一释放，下次取会自动重建。
+         */
+
+        /// <summary>主页面单例</summary>
+        public static HomePageUC HomePage
+        {
+            get { return FormFactory.GetInstance<HomePageUC>(); }
+        }
+
+        /// <summary>数据页面单例</summary>
+        public static DataPageUC DataPage
+        {
+            get { return FormFactory.GetInstance<DataPageUC>(); }
+        }
+
+        /// <summary>监控页面单例</summary>
+        public static MonitionPageUC MonitorPage
+        {
+            get { return FormFactory.GetInstance<MonitionPageUC>(); }
+        }
+
+        /// <summary>手动操作页面单例</summary>
+        public static OpenrationPageUC OperationPage
+        {
+            get { return FormFactory.GetInstance<OpenrationPageUC>(); }
+        }
+
+        /// <summary>系统设置页面单例</summary>
+        public static SettingPageUC SettingPage
+        {
+            get { return FormFactory.GetInstance<SettingPageUC>(); }
+        }
+
+        /// <summary>报警页面单例</summary>
+        public static AlarmPageUC AlarmPage
+        {
+            get { return FormFactory.GetInstance<AlarmPageUC>(); }
+        }
+
+        /// <summary>用户登录页面单例</summary>
+        public static UserPageUC UserPage
+        {
+            get { return FormFactory.GetInstance<UserPageUC>(); }
+        }
+
+        /// <summary>资料中心页面单例</summary>
+        public static IntroductionPageUC IntroductionPage
+        {
+            get { return FormFactory.GetInstance<IntroductionPageUC>(); }
+        }
+
+        /// <summary>页面单例是否已全部初始化完成</summary>
+        private bool _pagesReady;
+
+        #endregion
+
         public MainForm()
         {
             InitializeComponent();
+
+            // 状态栏只保留设计器里的原始标签控件，这里先用空文本盖掉设计器占位文字
+            toolStripLabel1.Text = "数据库：--";
+            toolStripLabel2.Text = "设备：--";
+            toolStripLabel3.Text = "PLC：--";
+            toolStripLabel4.Text = "TCP：--";
+            toolStripLabel5.Text = string.Empty;
+            toolStripLabel6.Text = string.Empty;
+            toolStripLabel7.Text = string.Empty;
+            toolStripLabel8.Text = string.Empty;
 
             _statusTimer.Interval = 1000;
             _statusTimer.Tick += StatusTimer_Tick;
 
             // 设置页点“保存”落盘后会触发 Saved，这里立刻刷新参数，不用重启程序
             SettingsConfigHelper.Saved += OnSettingsSaved;
+
+            // 设计器里没挂 Click 的 4 个导航按钮，这里统一补上，
+            // 保证 8 个页面都能进入，且全部走同一套导航方法
+            MonitoringPagebutton.Click += MonitoringPagebutton_Click;
+            Operationbutton.Click += Operationbutton_Click;
+            Alarmbutton.Click += Alarmbutton_Click;
+            UserPagebutton.Click += UserPagebutton_Click;
         }
 
         #region 窗体生命周期
@@ -77,11 +158,14 @@ namespace WindowsFormsApp1
 
             Text = "焊接机上位机系统 V1.0";
 
-            // 先建设置页实例，再初始化协议、再允许切换页面：
-            // 7 个分节控件与配置读取只做一次，后面点“系统设置”直接复用
-            PreloadSettingPage();
+            // 先把 8 个页面单例全部创建好，再初始化协议、再显示默认页：
+            // 单例只构造一次，后续点按钮直接取同一个对象，不再重复 new
+            InitializePages();
 
             InitProtocols();
+
+            // 启动默认显示主页面
+            ShowPage(HomePage);
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -89,6 +173,11 @@ namespace WindowsFormsApp1
             SettingsConfigHelper.Saved -= OnSettingsSaved;
 
             ShutdownProtocols();
+
+            // 释放工厂缓存里的所有内嵌页面（含未被 panel1 承载的），
+            // 避免窗体关闭后仍有控件实例存活
+            FormFactory.CloseAll();
+
             base.OnFormClosing(e);
         }
 
@@ -97,23 +186,55 @@ namespace WindowsFormsApp1
         #region 协议初始化
 
         /// <summary>
-        /// 预建系统设置页实例。SettingPageUC 的构造函数会把 7 个分节全部创建出来、
-        /// 并从 SettingsConfig.json 读值填进控件，这一步放在初始化阶段做，
-        /// 用户点“系统设置”时命中 FormFactory 缓存，不会再卡一次。
+        /// 统一初始化全部窗口单例：全部走 FormFactory.GetInstance&lt;T&gt;()，
+        /// 每个类型在进程内只创建一个实例，创建后由 FormFactory 缓存。
+        /// 其中 SettingPageUC 的构造函数会把 7 个分节建好并从 SettingsConfig.json 读值，
+        /// 放在这里预建，用户点“系统设置”时就不会再卡一次。
         /// </summary>
-        private void PreloadSettingPage()
+        private void InitializePages()
         {
             try
             {
-                SettingPageUC page = FormFactory.GetOrCreateInnerControl<SettingPageUC>();
-                if (page != null)
-                    LogHelper.Info("系统设置页已预加载：" + SettingsConfigHelper.FilePath, "Settings");
+                // 逐个触发单例创建；属性 getter 内部就是 FormFactory.GetInstance<T>()
+                HomePageUC home = HomePage;
+                DataPageUC data = DataPage;
+                MonitionPageUC monitor = MonitorPage;
+                OpenrationPageUC operation = OperationPage;
+                SettingPageUC setting = SettingPage;
+                AlarmPageUC alarm = AlarmPage;
+                UserPageUC user = UserPage;
+                IntroductionPageUC introduction = IntroductionPage;
+
+                _pagesReady = home != null && data != null && monitor != null &&
+                              operation != null && setting != null && alarm != null &&
+                              user != null && introduction != null;
+
+                LogHelper.Info("8 个页面单例已初始化（FormFactory 进程级缓存），配置：" +
+                               SettingsConfigHelper.FilePath, "Page");
             }
             catch (Exception ex)
             {
-                // 预加载失败不影响主流程，用户点按钮时还会再建一次
-                LogHelper.Error(ex, "预加载系统设置页失败", "Settings");
+                _pagesReady = false;
+                // 初始化失败不影响协议启动，点按钮时还会从单例入口再取一次
+                LogHelper.Error(ex, "页面单例初始化失败", "Page");
             }
+        }
+
+        /// <summary>
+        /// 把指定页面单例显示到 panel1。传的是 MainForm 的静态单例属性，
+        /// 由 FormFactory 负责清理容器、Dock 填充与置前。
+        /// </summary>
+        private void ShowPage(Control page)
+        {
+            if (IsDisposed || panel1 == null || panel1.IsDisposed) return;
+
+            if (page == null)
+            {
+                LogHelper.Warn("页面实例未初始化（_pagesReady=" + _pagesReady + "），忽略本次切换", "Page");
+                return;
+            }
+
+            FormFactory.ShowInstanceInContainer(panel1, page);
         }
 
         /// <summary>
@@ -172,19 +293,36 @@ namespace WindowsFormsApp1
             LogHelper.Info("运行参数：" + settings.Describe(), "Settings");
         }
 
-        /// <summary>数据库：SQLite + FreeSql，库文件必须随程序存在，不做自动建表</summary>
+        /// <summary>
+        /// 数据库：SQLite + FreeSql。文件路径、连接超时、是否自动建表全部取自
+        /// 「系统设置 → 通讯设置 → 数据库」，相对路径按 exe 所在目录解析。
+        /// </summary>
         private void InitDatabase()
         {
             try
             {
-                string dbFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, DbFileName);
+                if (!_settings.DbEnabled)
+                {
+                    _dbReady = false;
+                    _dbFileInUse = string.Empty;
+                    LogHelper.Warn("设置页已停用数据库，跳过初始化", "Database");
+                    return;
+                }
+
+                string dbFile = _settings.ResolveDbFile();
                 if (!File.Exists(dbFile))
                     throw new FileNotFoundException("数据库文件不存在：" + dbFile);
 
-                FreeSQLHelper.Init("Data Source=" + dbFile, DataType.Sqlite, false, null);
-                _dbReady = FreeSQLHelper.IsInitialized;
+                // 连接串与设置页「测试连接」用同一个拼串方法，保证测什么就连什么
+                FreeSQLHelper.Init(_settings.BuildDbConnectionString(), DataType.Sqlite,
+                    _settings.DbAutoSync, null);
 
-                LogHelper.Info("数据库初始化完成：" + dbFile,"Database");
+                _dbReady = FreeSQLHelper.IsInitialized;
+                _dbFileInUse = dbFile;
+
+                LogHelper.Info("数据库初始化完成：" + dbFile +
+                               "（超时 " + _settings.DbTimeoutSec + " 秒，" +
+                               (_settings.DbAutoSync ? "自动建表" : "不自动建表") + "）", "Database");
             }
             catch (Exception ex)
             {
@@ -192,7 +330,8 @@ namespace WindowsFormsApp1
                 LogHelper.Error(ex, "数据库初始化失败");
 
                 MessageBox.Show(
-                    "数据库初始化失败，程序无法开始生产。\r\n" + ex.Message,
+                    "数据库初始化失败，程序无法开始生产。\r\n" + ex.Message +
+                    "\r\n\r\n请到「系统设置 → 通讯设置 → 数据库」检查文件路径与超时设置。",
                     "初始化", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
@@ -257,31 +396,18 @@ namespace WindowsFormsApp1
             }
         }
 
-        /// <summary>TCP：启动监听服务，供 MES / 扫码枪等外部系统接入</summary>
+        /// <summary>
+        /// TCP：启动监听，交给 TcpCommandServer 处理命令（PING/COUNT?/BIND#条码/WELD#OK/START/STOP…）。
+        /// 命令 → 反馈 → 生产计数 → 绑码 → MES 上传 这条完整链路在 TcpCommandServer 与
+        /// ProductionCenter 里实现，主窗体只负责把服务拉起来。
+        /// </summary>
         private void InitTcpServer()
         {
             try
             {
-                TcpSocketHelper.OnClientConnected = client =>
-                {
-                    LogHelper.Info("TCP 客户端接入：" + SafeRemoteEndPoint(client), "Communication");
-                    RefreshStatusLabels();
-                };
-
-                TcpSocketHelper.OnClientDisconnected = client =>
-                {
-                    LogHelper.Info("TCP 客户端断开：" + SafeRemoteEndPoint(client), "Communication");
-                    RefreshStatusLabels();
-                };
-
-                TcpSocketHelper.OnServerReceiveMessage = (client, msg) =>
-                {
-                    // 回调在接收线程里，只记日志，不碰界面
-                    LogHelper.Info("TCP 收到 [" + SafeRemoteEndPoint(client) + "]：" + msg, "Communication");
-                };
-
-                TcpSocketHelper.StartServer(_listenIp, _listenPort);
-                LogHelper.Info("TCP 服务已启动，监听 " + _listenIp + ":" + _listenPort, "Communication");
+                TcpCommandServer.Start(_listenIp, _listenPort);
+                ProductionCenter.LoadCurrentTask();   // 启动即接上「生产中」的工单，页面直接有数据
+                LogHelper.Info("TCP 命令服务已启动，监听 " + _listenIp + ":" + _listenPort, "Communication");
             }
             catch (Exception ex)
             {
@@ -315,8 +441,11 @@ namespace WindowsFormsApp1
 
             if (!_dbReady)
             {
-                MessageBox.Show("数据库未就绪，无法开始生产。", "提示",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(
+                    _settings.DbEnabled
+                        ? "数据库未就绪，无法开始生产。\r\n请到「系统设置 → 通讯设置 → 数据库」用「测试连接」检查后重启程序。"
+                        : "设置页已停用数据库，无法开始生产。",
+                    "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -383,6 +512,7 @@ namespace WindowsFormsApp1
             }
 
             _isRunning = true;
+            ProductionCenter.SyncState(true);   // 让「生产监控」页的状态卡同步成运行中
             Startbutton.Enabled = false;
             Stopbutton.Enabled = true;
 
@@ -420,6 +550,7 @@ namespace WindowsFormsApp1
 
             bool wasRunning = _isRunning;
             _isRunning = false;
+            ProductionCenter.SyncState(false);
 
             UpdateDeviceStatus(DeviceStatus.Offline);
 
@@ -454,10 +585,13 @@ namespace WindowsFormsApp1
             }
         }
 
-        /// <summary>刷新顶部状态栏：数据库 / 设备 / TCP / PLC，可跨线程调用</summary>
+        /// <summary>
+        /// 刷新顶部状态栏文字：只显示连接信息（IP、端口），不做配色、字号等额外渲染，
+        /// 可跨线程调用。
+        /// </summary>
         private void RefreshStatusLabels()
         {
-            if (IsDisposed) return;
+            if (IsDisposed || toolStrip1 == null) return;
 
             if (InvokeRequired)
             {
@@ -465,29 +599,30 @@ namespace WindowsFormsApp1
                 return;
             }
 
+            // 数据库
             toolStripLabel1.Text = _dbReady ? "数据库：就绪" : "数据库：未就绪";
-            toolStripLabel1.ForeColor = _dbReady ? Color.Green : Color.Red;
 
-            if (_currentDevice == null)
-            {
-                toolStripLabel2.Text = "设备：未配置";
-                toolStripLabel2.ForeColor = Color.DarkOrange;
-            }
-            else
-            {
-                toolStripLabel2.Text = string.Format("设备：{0} {1}",
-                    _currentDevice.DeviceName, _currentDevice.IpAddress);
-                toolStripLabel2.ForeColor = Color.Black;
-            }
+            // 设备：名称 + 台账里的 IP:端口
+            toolStripLabel2.Text = _currentDevice == null
+                ? "设备：未配置"
+                : string.Format("设备：{0}  {1}:{2}",
+                    _currentDevice.DeviceName, _currentDevice.IpAddress, _currentDevice.Port);
 
-            int clientCount = TcpSocketHelper.GetConnectedClientCount();
-            toolStripLabel4.Text = string.Format("TCP：{0}:{1} 客户端 {2}", _listenIp, _listenPort, clientCount);
-            toolStripLabel4.ForeColor = clientCount > 0 ? Color.Green : Color.Black;
+            // PLC：IP（S7 走机架/槽号，没有端口）
+            toolStripLabel3.Text = "PLC：" + (string.IsNullOrEmpty(_plcIp) ? "未配置" : _plcIp);
 
-            bool online = S7PlcHelper.IsConnected();
-            toolStripLabel5.Text = string.Format("PLC：{0}({1})  {2:HH:mm:ss}",
-                online ? "在线" : "离线", string.IsNullOrEmpty(_plcIp) ? "未配置" : _plcIp, DateTime.Now);
-            toolStripLabel5.ForeColor = online ? Color.Green : Color.Red;
+            // TCP 监听：IP:端口
+            toolStripLabel4.Text = string.Format("TCP：{0}:{1}", _listenIp, _listenPort);
+
+            // 两个通讯口的在线情况
+            toolStripLabel5.Text = string.Format("PLC {0} ｜ 客户端 {1}",
+                S7PlcHelper.IsConnected() ? "在线" : "离线",
+                TcpSocketHelper.GetConnectedClientCount());
+
+            // 其余标签不使用，留空避免出现设计器占位文字
+            toolStripLabel6.Text = string.Empty;
+            toolStripLabel7.Text = string.Empty;
+            toolStripLabel8.Text = string.Empty;
         }
 
         /// <summary>
@@ -542,7 +677,16 @@ namespace WindowsFormsApp1
                 // 3) HTTPS 超时：随时可改
                 HttpsHelper.SetTimeout(fresh.UploadTimeoutSec);
 
-                // 4) 参数合法性检查，只记日志不阻断（设置页已经保存成功）
+                // 4) 数据库：连接在启动时建立，运行期不热切换，改了只提示重启
+                string oldDb = _dbReady ? _dbFileInUse : "停用";
+                string newDb = fresh.DbEnabled ? fresh.ResolveDbFile() : "停用";
+                if (!string.Equals(oldDb, newDb, StringComparison.OrdinalIgnoreCase))
+                {
+                    LogHelper.Warn("数据库设置已修改（" + newDb + "），需重启程序后生效", "Database");
+                    ShowStatus("数据库设置已修改，重启程序后生效");
+                }
+
+                // 5) 参数合法性检查，只记日志不阻断（设置页已经保存成功）
                 string error = fresh.Validate();
                 if (!string.IsNullOrEmpty(error))
                 {
@@ -674,30 +818,50 @@ namespace WindowsFormsApp1
 
         private void HomePagebutton_Click(object sender, EventArgs e)
         {
-            //FormFactory.GetOrOpenForm<FormA>();
-            // FormFactory.GetOrOpenForm(() => new FormB("测试参数"));
-            //FormFactory.ShowControlInContainer<HomePageFrom>(panel1);
-            FormFactory.ShowInContainer<HomePageUC>(panel1);
+            ShowPage(HomePage);
         }
 
         private void DataPagebutton_Click(object sender, EventArgs e)
         {
-            //FormFactory.ShowInContainer<HomePageFrom>(panel1);
-            //FormFactory.ShowInContainer<Form2>(panel1);
-            FormFactory.ShowInContainer<DataPageUC>(panel1);
+            ShowPage(DataPage);
+        }
+
+        private void MonitoringPagebutton_Click(object sender, EventArgs e)
+        {
+            ShowPage(MonitorPage);
+        }
+
+        private void Operationbutton_Click(object sender, EventArgs e)
+        {
+            ShowPage(OperationPage);
+        }
+
+        private void SettingPagebutton_Click(object sender, EventArgs e)
+        {
+            SettingPageUC page = SettingPage;
+
+            // 每次进入设置页前按文件重新读一次，防止外部改过 json
+            if (page != null && !page.IsDisposed)
+                page.RefreshFromFile();
+
+            ShowPage(page);
+        }
+
+        private void Alarmbutton_Click(object sender, EventArgs e)
+        {
+            ShowPage(AlarmPage);
+        }
+
+        private void UserPagebutton_Click(object sender, EventArgs e)
+        {
+            ShowPage(UserPage);
         }
 
         /// <summary>进入资料中心（项目简介 + File 目录文档/图片查看）。</summary>
         private void IntroductionPagebutton_Click(object sender, EventArgs e)
         {
-            FormFactory.ShowInContainer<IntroductionPageUC>(panel1);
+            ShowPage(IntroductionPage);
         }
-
-        private void SettingPagebutton_Click(object sender, EventArgs e)
-        {
-            FormFactory.ShowInContainer<SettingPageUC>(panel1);
-        }
-
 
         #endregion
 

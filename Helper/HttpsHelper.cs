@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Text;
@@ -90,6 +91,34 @@ if (!string.IsNullOrEmpty(jsonResp))
 
 namespace Helper
 {
+    /// <summary>
+    /// HTTPS 调用结果：把"成功与否、状态码、响应体、错误原因、耗时"一次性带回来。
+    /// 旧方法（Get/PostJson）失败时只返回 null，排查时看不出是 404 还是超时，
+    /// 所以新增这套 Ex 方法给 MES 对接一类需要写日志/重试的场景用。
+    /// </summary>
+    public sealed class HttpResult
+    {
+        /// <summary>HTTP 2xx 即视为成功（业务码由调用方再判断）</summary>
+        public bool Success;
+
+        /// <summary>HTTP 状态码，0 表示请求没发出去（DNS/超时/连接被拒）</summary>
+        public int StatusCode;
+
+        /// <summary>响应正文</summary>
+        public string Body = "";
+
+        /// <summary>失败原因（成功时为空）</summary>
+        public string Error = "";
+
+        /// <summary>耗时毫秒</summary>
+        public long ElapsedMs;
+
+        public bool IsSuccessStatusCode
+        {
+            get { return StatusCode >= 200 && StatusCode < 300; }
+        }
+    }
+
     public static class HttpsHelper
     {
         private static readonly HttpClient _httpClient;
@@ -118,6 +147,78 @@ namespace Helper
                 _httpClient.DefaultRequestHeaders.Remove(key);
             _httpClient.DefaultRequestHeaders.Add(key, value);
         }
+
+        #region 带结果的 GET / POST（MES 对接用）
+
+        /// <summary>
+        /// GET 并带回状态码/正文/耗时。
+        /// timeoutSeconds &gt; 0 时本次请求单独设超时（不动全局），适合 MES 这种要求短超时的接口；
+        /// token 非空时加 Authorization: Bearer。
+        /// </summary>
+        public static HttpResult GetEx(string url, int timeoutSeconds = 0, string token = null)
+        {
+            return SendEx(client => client.GetAsync(url).Result, timeoutSeconds, token);
+        }
+
+        /// <summary>POST JSON 并带回状态码/正文/耗时（参数含义同 <see cref="GetEx"/>）</summary>
+        public static HttpResult PostJsonEx(string url, string json, int timeoutSeconds = 0, string token = null)
+        {
+            return SendEx(client =>
+            {
+                StringContent content = new StringContent(json ?? "", Encoding.UTF8, "application/json");
+                return client.PostAsync(url, content).Result;
+            }, timeoutSeconds, token);
+        }
+
+        private static HttpResult SendEx(Func<HttpClient, HttpResponseMessage> call, int timeoutSeconds, string token)
+        {
+            HttpResult result = new HttpResult();
+            Stopwatch watch = Stopwatch.StartNew();
+            HttpClient client = null;
+            bool ownClient = timeoutSeconds > 0 || !string.IsNullOrWhiteSpace(token);
+
+            try
+            {
+                client = ownClient
+                    ? new HttpClient { Timeout = TimeSpan.FromSeconds(timeoutSeconds > 0 ? timeoutSeconds : 30) }
+                    : _httpClient;
+
+                if (ownClient && !string.IsNullOrWhiteSpace(token))
+                    client.DefaultRequestHeaders.Add("Authorization", "Bearer " + token.Trim());
+                else if (ownClient)
+                    client.DefaultRequestHeaders.Add("User-Agent", "WeldHmi/1.0");
+
+                HttpResponseMessage resp = call(client);
+                string body = resp.Content.ReadAsStringAsync().Result;
+
+                watch.Stop();
+                result.StatusCode = (int)resp.StatusCode;
+                result.Body = body ?? "";
+                result.Success = resp.IsSuccessStatusCode;
+                result.ElapsedMs = watch.ElapsedMilliseconds;
+
+                if (!result.Success)
+                    result.Error = "HTTP " + result.StatusCode;
+                return result;
+            }
+            catch (Exception ex)
+            {
+                watch.Stop();
+                Exception real = ex.InnerException ?? ex;
+                result.Success = false;
+                result.StatusCode = 0;
+                result.Error = real.Message;
+                result.ElapsedMs = watch.ElapsedMilliseconds;
+                LogHelper.Error(ex, "HTTPS 请求异常（状态码 " + result.StatusCode + "）");
+                return result;
+            }
+            finally
+            {
+                if (ownClient && client != null) client.Dispose();
+            }
+        }
+
+        #endregion
 
         #region GET
         public static string Get(string url)

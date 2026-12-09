@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net;
 using Newtonsoft.Json.Linq;
@@ -47,6 +48,19 @@ namespace Helper.Config
         public string LogLevel = "Info";
         public int BufferCount = 5000;
         public bool AutoReconnect = true;
+
+        // ==================== 通讯设置 · 数据库 ====================
+        /// <summary>是否启用数据库；关闭后程序不连库，所有落库操作跳过</summary>
+        public bool DbEnabled = true;
+
+        /// <summary>数据库文件：相对路径按程序目录（exe 所在目录）解析</summary>
+        public string DbFile = "3.db";
+
+        /// <summary>启动时是否把实体结构自动同步到库（生产环境建议关闭）</summary>
+        public bool DbAutoSync = false;
+
+        /// <summary>连接超时（秒），写进连接串的 Default Timeout</summary>
+        public int DbTimeoutSec = 15;
 
         // ==================== 上传设置 ====================
         public bool UploadEnabled = true;
@@ -106,6 +120,11 @@ namespace Helper.Config
             s.BufferCount = Int("通讯设置.通用.断线缓存条数", 5000, 0, 1000000);
             s.AutoReconnect = Bool("通讯设置.通用.自动重连", true);
 
+            s.DbEnabled = Bool("通讯设置.数据库.启用", true);
+            s.DbFile = Text("通讯设置.数据库.文件", "3.db");
+            s.DbAutoSync = Bool("通讯设置.数据库.自动建表", false);
+            s.DbTimeoutSec = Int("通讯设置.数据库.连接超时秒", 15, 1, 600);
+
             s.UploadEnabled = Bool("上传设置.启用", true);
             s.UploadProtocol = Text("上传设置.协议", "HTTP");
             s.UploadUrl = Text("上传设置.服务器地址", "");
@@ -126,6 +145,37 @@ namespace Helper.Config
             SettingsConfigHelper.FlushMissing();
 
             return s;
+        }
+
+        /// <summary>
+        /// 把「数据库.文件」解析成绝对路径：相对路径按程序目录解析，
+        /// 绝对路径原样返回，空值时回退到默认库文件名 3.db。
+        /// </summary>
+        public string ResolveDbFile()
+        {
+            string file = string.IsNullOrWhiteSpace(DbFile) ? "3.db" : DbFile.Trim();
+
+            try
+            {
+                file = Environment.ExpandEnvironmentVariables(file);
+                return Path.IsPathRooted(file)
+                    ? Path.GetFullPath(file)
+                    : Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, file));
+            }
+            catch
+            {
+                // 路径里有非法字符时原样返回，交给连接层抛明确异常
+                return file;
+            }
+        }
+
+        /// <summary>
+        /// 按当前设置拼 SQLite 连接串。设置页的「测试连接」和 MainForm 初始化
+        /// 共用这一个方法，保证测的就是实际会用的连接。
+        /// </summary>
+        public string BuildDbConnectionString()
+        {
+            return "Data Source=" + ResolveDbFile() + ";Default Timeout=" + DbTimeoutSec;
         }
 
         /// <summary>
@@ -163,6 +213,9 @@ namespace Helper.Config
             if (MesEnabled && string.IsNullOrEmpty(MesIp))
                 errors.Add("已启用上位系统 MES，但未填写 IP 地址");
 
+            if (DbEnabled && string.IsNullOrWhiteSpace(DbFile))
+                errors.Add("已启用数据库，但未填写数据库文件");
+
             return string.Join("；", errors.ToArray());
         }
 
@@ -170,9 +223,10 @@ namespace Helper.Config
         public string Describe()
         {
             return string.Format(
-                "PLC={0} {1} Rack={2} Slot={3} Port={4}；TCP 监听 {5}:{6}；上传 {7}（超时 {8}s）；云智判 {9}",
+                "PLC={0} {1} Rack={2} Slot={3} Port={4}；TCP 监听 {5}:{6}；数据库={7}；上传 {8}（超时 {9}s）；云智判 {10}",
                 PlcEnabled ? "启用" : "停用", PlcIp, PlcRack, PlcSlot, PlcPort,
                 ListenIp, ListenPort,
+                DbEnabled ? ResolveDbFile() : "停用",
                 UploadEnabled ? UploadUrl : "停用", UploadTimeoutSec,
                 CloudEnabled ? CloudModel : "停用");
         }

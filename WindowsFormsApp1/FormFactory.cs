@@ -42,6 +42,16 @@ FormFactory.CloseAllPopupForms();
 
 // 全部释放：关闭弹窗 + 释放所有内嵌控件、内嵌窗体
 FormFactory.CloseAll();
+
+// 【5】主窗体统一初始化时：先拿实例并自己持有引用，再按引用切换显示
+var home = FormFactory.GetOrCreateInnerControl<HomePageUC>();
+FormFactory.ShowInstanceInContainer(panel1, home);
+
+// 【6】单例统一入口：UserControl / Form 都能取，同一类型永远是同一个对象
+var page = FormFactory.GetInstance<HomePageUC>();
+bool created = FormFactory.IsInstanceCreated<HomePageUC>();
+FormFactory.DisposeInstance<HomePageUC>();   // 需要重建时才用
+// 注：GetInstance<Form>() 返回的是内嵌形态（TopLevel=false），弹窗仍用 GetOrOpenForm
 */
 #endregion
 
@@ -174,19 +184,29 @@ namespace WindowsFormsApp1
         public static TControl GetOrCreateInnerControl<TControl>()
             where TControl : UserControl, new()
         {
-            Type ctrlType = typeof(TControl);
+            return (TControl)GetOrCreateControlCore(typeof(TControl));
+        }
+
+        /// <summary>
+        /// UserControl 单例核心：按类型缓存，已释放的实例自动重建。
+        /// 非泛型实现，供 GetInstance 统一入口复用。
+        /// </summary>
+        private static Control GetOrCreateControlCore(Type ctrlType)
+        {
+            if (ctrlType == null) throw new ArgumentNullException("ctrlType");
+
             lock (_lockObj)
             {
-                if (_innerControls.TryGetValue(ctrlType, out var uc))
+                if (_innerControls.TryGetValue(ctrlType, out UserControl uc))
                 {
-                    if (!uc.IsDisposed)
-                        return (TControl)uc;
+                    if (!uc.IsDisposed) return uc;
                     _innerControls.Remove(ctrlType);
                 }
 
-                var newUc = new TControl();
-                _innerControls[ctrlType] = newUc;
-                return newUc;
+                UserControl created = (UserControl)Activator.CreateInstance(ctrlType);
+                created.Dock = DockStyle.Fill;
+                _innerControls[ctrlType] = created;
+                return created;
             }
         }
 
@@ -202,6 +222,30 @@ namespace WindowsFormsApp1
             var uc = GetOrCreateInnerControl<TControl>();
             uc.Dock = DockStyle.Fill;
             container.Controls.Add(uc);
+
+            container.ResumeLayout();
+        }
+
+        /// <summary>
+        /// 显示一个「已经创建好」的控件实例到容器里（不再按类型查缓存）。
+        /// 适用于主窗体在初始化阶段就把所有页面实例化并持有字段引用的场景，
+        /// 切换页面时直接复用该实例，零反射、零重复构造。
+        /// </summary>
+        /// <param name="container">容器，如 Panel</param>
+        /// <param name="instance">由 GetOrCreateInnerControl 创建的页面实例</param>
+        public static void ShowInstanceInContainer(Control container, Control instance)
+        {
+            if (container == null || container.IsDisposed)
+                return;
+            if (instance == null || instance.IsDisposed)
+                return;
+
+            container.SuspendLayout();
+            container.Controls.Clear();
+
+            instance.Dock = DockStyle.Fill;
+            container.Controls.Add(instance);
+            instance.BringToFront();
 
             container.ResumeLayout();
         }
@@ -236,24 +280,28 @@ namespace WindowsFormsApp1
         public static TForm GetOrCreateInnerForm<TForm>()
             where TForm : Form, new()
         {
-            Type formType = typeof(TForm);
+            return (TForm)GetOrCreateFormCore(typeof(TForm));
+        }
+
+        /// <summary>Form 单例核心：按类型缓存，已释放的实例自动重建。</summary>
+        private static Control GetOrCreateFormCore(Type formType)
+        {
+            if (formType == null) throw new ArgumentNullException("formType");
+
             lock (_lockObj)
             {
-                if (_innerForms.TryGetValue(formType, out var frm))
+                if (_innerForms.TryGetValue(formType, out Form frm))
                 {
-                    if (!frm.IsDisposed)
-                        return (TForm)frm;
+                    if (!frm.IsDisposed) return frm;
                     _innerForms.Remove(formType);
                 }
 
-                var newForm = new TForm
-                {
-                    TopLevel = false,
-                    Dock = DockStyle.Fill,
-                    Visible = true
-                };
-                _innerForms[formType] = newForm;
-                return newForm;
+                Form created = (Form)Activator.CreateInstance(formType);
+                created.TopLevel = false;
+                created.Dock = DockStyle.Fill;
+                created.Visible = true;
+                _innerForms[formType] = created;
+                return created;
             }
         }
 
@@ -293,6 +341,66 @@ namespace WindowsFormsApp1
                     if (!frm.IsDisposed)
                         frm.Dispose();
                     _innerForms.Remove(formType);
+                }
+            }
+        }
+        #endregion
+
+        #region ========== 统一单例入口：GetInstance ==========
+        /// <summary>
+        /// 统一单例入口：按类型返回全程序唯一的实例，UserControl / Form 都支持。
+        ///
+        /// 单例范围 = 进程级（静态字典）。同一个类型无论从主窗体、子页面还是哪里取，
+        /// 拿到的都是同一个对象；只有显式 DisposeInstance 或实例被释放后才会重建。
+        ///
+        /// 注意：Form 走的是「内嵌」形态（TopLevel=false、Dock=Fill），
+        /// 只用于放进 Panel 里显示；需要独立弹窗请用 GetOrOpenForm。
+        /// </summary>
+        /// <typeparam name="T">UserControl 或 Form，需有 public 无参构造</typeparam>
+        public static T GetInstance<T>() where T : Control, new()
+        {
+            return (T)GetInstanceCore(typeof(T));
+        }
+
+        private static Control GetInstanceCore(Type type)
+        {
+            if (typeof(UserControl).IsAssignableFrom(type))
+                return GetOrCreateControlCore(type);
+
+            if (typeof(Form).IsAssignableFrom(type))
+                return GetOrCreateFormCore(type);
+
+            throw new ArgumentException($"类型 {type.Name} 不支持单例，仅支持 Form、UserControl");
+        }
+
+        /// <summary>该类型的单例是否已创建且未被释放。</summary>
+        public static bool IsInstanceCreated<T>() where T : Control
+        {
+            Type type = typeof(T);
+            lock (_lockObj)
+            {
+                if (_innerControls.TryGetValue(type, out UserControl uc)) return !uc.IsDisposed;
+                if (_innerForms.TryGetValue(type, out Form frm)) return !frm.IsDisposed;
+                return false;
+            }
+        }
+
+        /// <summary>释放指定类型的单例；下次 GetInstance 会重新创建。</summary>
+        public static void DisposeInstance<T>() where T : Control
+        {
+            Type type = typeof(T);
+            lock (_lockObj)
+            {
+                if (_innerControls.TryGetValue(type, out UserControl uc))
+                {
+                    if (!uc.IsDisposed) uc.Dispose();
+                    _innerControls.Remove(type);
+                }
+
+                if (_innerForms.TryGetValue(type, out Form frm))
+                {
+                    if (!frm.IsDisposed) frm.Dispose();
+                    _innerForms.Remove(type);
                 }
             }
         }
@@ -358,33 +466,47 @@ namespace WindowsFormsApp1
 
         /// <summary>
         /// 释放所有内嵌 UserControl
+        ///
+        /// 【重要】不能直接 foreach 字典再 Dispose：
+        /// 控件 Dispose 会触发它自己的 Disposed 事件，而页面类常常在 Disposed 里
+        /// 回头调用 FormFactory.DisposeInstance/清理其它单例（例如 HomePageUC 会释放它托管的子页面），
+        /// 这会改动 _innerControls，导致"集合已修改；可能无法执行枚举操作"。
+        /// 所以先做一份快照并清空字典，再逐个释放——释放过程中谁再动字典都不会影响这次遍历。
         /// </summary>
         public static void DisposeAllInnerControls()
         {
             lock (_lockObj)
             {
-                foreach (var kv in _innerControls)
-                {
-                    if (!kv.Value.IsDisposed)
-                        kv.Value.Dispose();
-                }
+                var snapshot = new List<UserControl>(_innerControls.Values);
                 _innerControls.Clear();
+
+                foreach (var uc in snapshot)
+                {
+                    if (!uc.IsDisposed)
+                    {
+                        try { uc.Dispose(); }
+                        catch { /* 关闭阶段的异常不再向上抛，避免退出时报错 */ }
+                    }
+                }
             }
         }
 
-        /// <summary>
-        /// 释放所有内嵌 Form
-        /// </summary>
+        /// <summary>释放所有内嵌 Form（同样先快照再释放，理由见上）</summary>
         public static void DisposeAllInnerForms()
         {
             lock (_lockObj)
             {
-                foreach (var kv in _innerForms)
-                {
-                    if (!kv.Value.IsDisposed)
-                        kv.Value.Dispose();
-                }
+                var snapshot = new List<Form>(_innerForms.Values);
                 _innerForms.Clear();
+
+                foreach (var frm in snapshot)
+                {
+                    if (!frm.IsDisposed)
+                    {
+                        try { frm.Dispose(); }
+                        catch { }
+                    }
+                }
             }
         }
 
