@@ -31,6 +31,52 @@ namespace Helper
             get { return _pageSettings; }
         }
 
+        #region 打印中心（打印 + 预览 + 页面设置 合一）
+
+        /// <summary>
+        /// 打开「打印中心」：预览、打印、页面设置都在同一个窗口里完成。
+        /// 窗口关闭后把用户改过的纸张、方向、边距、打印机回写到本实例，下一次打印继续沿用。
+        /// </summary>
+        public void ShowPrintCenter(string title, string text, IWin32Window owner)
+        {
+            using (PrintDocument doc = CreateTextDocument(title, text))
+            using (var form = new PrintPreviewForm(doc, title))
+            {
+                form.ShowDialog(owner);
+                SyncFromDocument(doc);
+            }
+        }
+
+        /// <summary>图片版打印中心，用法同文本版。</summary>
+        public void ShowPrintCenter(string title, Image image, IWin32Window owner)
+        {
+            using (PrintDocument doc = CreateImageDocument(title, image))
+            using (var form = new PrintPreviewForm(doc, title))
+            {
+                form.ShowDialog(owner);
+                SyncFromDocument(doc);
+            }
+        }
+
+        /// <summary>把用户最后使用的页面设置记下来，下次打印沿用。</summary>
+        private void SyncFromDocument(PrintDocument doc)
+        {
+            PageSettings source = doc.DefaultPageSettings;
+            _pageSettings.Margins = new Margins(
+                source.Margins.Left, source.Margins.Right, source.Margins.Top, source.Margins.Bottom);
+            _pageSettings.Landscape = source.Landscape;
+            if (source.PaperSize != null)
+            {
+                _pageSettings.PaperSize = source.PaperSize;
+            }
+            if (source.PrinterSettings != null && source.PrinterSettings.IsValid)
+            {
+                _pageSettings.PrinterSettings = source.PrinterSettings;
+            }
+        }
+
+        #endregion
+
         #region 文本
 
         public void PrintText(string title, string text, IWin32Window owner)
