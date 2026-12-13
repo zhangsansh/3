@@ -130,19 +130,6 @@
     </Compile>
     <!-- 生产执行：TCP 命令 / 绑码 / MES 对接（2026-12-11 基于 Helper + Entity 重写）
          注意：这 7 项被 VS 保存工程冲掉过两次，报「MesSettings 找不到 / ProductionCenter 不存在」就是这个原因 -->
-    <Compile Include="Production\MesConfig.cs" />
-    <Compile Include="Production\MesGateway.cs" />
-    <Compile Include="Production\ProductionCenter.cs" />
-    <Compile Include="Production\TcpCommandServer.cs" />
-    <Compile Include="ProducePages\ProduceMonitorUC.cs">
-      <SubType>UserControl</SubType>
-    </Compile>
-    <Compile Include="ProducePages\BindCodeUC.cs">
-      <SubType>UserControl</SubType>
-    </Compile>
-    <Compile Include="ProducePages\MesSyncUC.cs">
-      <SubType>UserControl</SubType>
-    </Compile>
     <Compile Include="IntroductionPageUC.cs">
       <SubType>UserControl</SubType>
     </Compile>
@@ -264,15 +251,6 @@
     </EmbeddedResource>
     <EmbeddedResource Include="OpenrationPageUC.resx">
       <DependentUpon>OpenrationPageUC.cs</DependentUpon>
-    </EmbeddedResource>
-    <EmbeddedResource Include="ProducePages\BindCodeUC.resx">
-      <DependentUpon>BindCodeUC.cs</DependentUpon>
-    </EmbeddedResource>
-    <EmbeddedResource Include="ProducePages\MesSyncUC.resx">
-      <DependentUpon>MesSyncUC.cs</DependentUpon>
-    </EmbeddedResource>
-    <EmbeddedResource Include="ProducePages\ProduceMonitorUC.resx">
-      <DependentUpon>ProduceMonitorUC.cs</DependentUpon>
     </EmbeddedResource>
     <EmbeddedResource Include="Properties\Resources.resx">
       <Generator>ResXFileCodeGenerator</Generator>

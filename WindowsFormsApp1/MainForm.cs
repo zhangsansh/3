@@ -251,7 +251,7 @@ namespace WindowsFormsApp1
             InitDatabase();
             InitDevice();
             InitS7();
-            InitTcpServer();
+           
             InitHttp();
 
             RefreshStatusLabels();
