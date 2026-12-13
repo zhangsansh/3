@@ -1,4 +1,4 @@
-﻿using S7.Net;
+using S7.Net;
 using System;
 using System.Text;
 
@@ -32,6 +32,12 @@ namespace Helper
     public static class S7PlcHelper
     {
         private static Plc _plc;
+
+        /// <summary>
+        /// 日志分类（对应 Logs 下的子文件夹名），默认 "PLC"。
+        /// MainForm 启动时按项目约定统一设置，各页面不用重复指定。
+        /// </summary>
+        public static string LogCategory = "PLC";
 
         /// <summary>
         /// 初始化PLC参数（不连接）
@@ -84,7 +90,7 @@ namespace Helper
             }
             catch (Exception ex)
             {
-                LogHelper.Error(ex, "PLC连接失败");
+                LogHelper.Error(ex, "PLC连接失败", LogCategory);
                 return false;
             }
         }
@@ -118,7 +124,7 @@ namespace Helper
             }
             catch (Exception ex)
             {
-                LogHelper.Error(ex, "读取DB失败");
+                LogHelper.Error(ex, "读取DB失败", LogCategory);
                 return null;
             }
         }
@@ -198,7 +204,7 @@ namespace Helper
             }
             catch (Exception ex)
             {
-                LogHelper.Error(ex, "写入DB失败");
+                LogHelper.Error(ex, "写入DB失败", LogCategory);
                 return false;
             }
         }

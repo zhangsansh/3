@@ -1,4 +1,4 @@
-﻿namespace WindowsFormsApp1.SettingPages
+namespace WindowsFormsApp1.SettingPages
 {
     partial class CommunicationSettingsUC
     {
@@ -893,7 +893,7 @@
             // CommunicationSettingsUC
             // 
             this.AutoScaleDimensions = new System.Drawing.SizeF(6F, 12F);
-            this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
+            this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.None;
             this.AutoScroll = true;
             this.Controls.Add(this.tableLayout);
             this.Name = "CommunicationSettingsUC";

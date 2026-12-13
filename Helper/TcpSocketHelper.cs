@@ -73,6 +73,11 @@ namespace Helper
     /// </summary>
     public static class TcpSocketHelper
     {
+        /// <summary>
+        /// 日志分类（对应 Logs 下的子文件夹名），默认 "TCP"。
+        /// </summary>
+        public static string LogCategory = "TCP";
+
         #region 服务端部分
         private static TcpListener _serverListener;
         private static readonly List<TcpClient> _clientList = new List<TcpClient>();
@@ -192,7 +197,7 @@ namespace Helper
                 catch (Exception ex)
                 {
                     // 这里可以接入你之前写的 LogHelper
-                    LogHelper.Error(ex, "接受客户端异常");
+                    LogHelper.Error(ex, "接受客户端异常", LogCategory);
                 }
             }
         }

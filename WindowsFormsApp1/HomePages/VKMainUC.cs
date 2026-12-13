@@ -1,406 +1,908 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
-using System.Linq;
 using System.Windows.Forms;
 using Entity;
 using Helper;
+using WindowsFormsApp1.Framework;
 
 namespace WindowsFormsApp1.HomePages
 {
     /// <summary>
-    /// VK 主页面：焊接过程的实时监控看板。
+    /// VK主页面 —— 产品与生产工作台（这一版把「生成产品」的整条链路落到了页面上）：
     ///
-    /// 与原「主页面」（HomePageUC 里的通讯通道 + 日志）分工不同：
-    /// 主页面看的是"系统通不通"，这一页看的是"活儿干得怎么样"——
-    /// 今日产量、良率、未恢复报警、设备在线状态，以及当前工单/配方/关键工艺参数。
+    ///   1）产品档案：tb_product 的查询 / 新增 / 修改 / 删除，编码自动编号、编码查重；
+    ///   2）配方与参数：选中产品后自动带出该产品的 tb_recipe 列表与 tb_recipe_param 明细，
+    ///      切换配方即切换参数，底部给出一句话工艺摘要（电流/电压/速度/版本/默认）；
+    ///   3）生产工单：按「产品 + 配方 + 工位 + 计划数量」生成 tb_weld_task，
+    ///      并支持开始生产 / 完工 / 终止，状态与时间、产量字段即时回写数据库；
+    ///   4）列表实时反映数据库：每次生成、改状态、改产品后都重新查一次，不做本地假数据。
     ///
-    /// 数据来源：tb_weld_record / tb_alarm / tb_device / tb_weld_task / tb_recipe。
-    /// 刷新策略：进入页面刷一次，之后每 5 秒静默刷新一次（只查当天的数据，SQLite 本地查询开销很小）。
+    /// 代码分工：
+    ///   - VKMainUC.Designer.cs：控件声明与布局（可直接用 VS 设计器调整）；
+    ///   - 本文件：事件处理、查询、校验、写库。
+    ///   - ProductEditForm.cs / .Designer.cs：产品新增修改对话框。
+    ///
+    /// 生命周期：实例由 FormFactory 单例缓存，切走只是隐藏；
+    ///           「只做一次」的初始化放 OnPageLoaded()，每次进来要刷新的放 OnPageShown()。
+    /// 数据访问：全部走 Helper.FreeSQLHelper（由其统一管理连接串与自动建表开关），
+    ///           页面里不出现连接字符串，也不拼 SQL 字符串。
     /// </summary>
-    public class VKMainUC : HomePageBase
+    public partial class VKMainUC : SubPageBase
     {
-        #region 字段
+        /// <summary>工单列表用的展示行：把 tb_weld_task 的外键翻译成名称，供 DataGridView 直接绑定</summary>
+        private sealed class TaskRow
+        {
+            /// <summary>原始实体，开始/完工/终止时直接改它再 Update</summary>
+            public WeldTask Task;
 
-        private readonly Label _lblOutput;      // 今日产量
-        private readonly Label _lblYield;       // 今日良率
-        private readonly Label _lblAlarm;       // 未恢复报警
-        private readonly Label _lblDevice;      // 设备状态
-        private readonly Label _lblDeviceInfo;  // 设备详情
-        private readonly Label _lblTask;        // 当前工单
-        private readonly Label _lblProgress;    // 工单进度
-        private readonly Label _lblRecipe;      // 当前配方
-        private readonly Label _lblParam;       // 关键参数
-        private readonly Label _lblUpdate;      // 右上角刷新时间
-        private readonly DataGridView _grid;    // 今日焊接记录
+            public int Id { get; set; }
+            public string TaskNo { get; set; }
+            public string ProductName { get; set; }
+            public string RecipeName { get; set; }
+            public string StationName { get; set; }
+            public int PlanQty { get; set; }
+            public int FinishedQty { get; set; }
+            public int OkQty { get; set; }
+            public int NgQty { get; set; }
+            public string ProgressText { get; set; }
+            public string StatusText { get; set; }
+            public string CreateTime { get; set; }
+        }
 
-        /// <summary>5 秒刷新定时器</summary>
-        private readonly Timer _timer = new Timer();
+        /// <summary>当前列表里的产品（与 dgvProduct 的数据源同一个集合）</summary>
+        private List<Product> _products = new List<Product>();
 
-        #endregion
+        /// <summary>当前产品下的配方</summary>
+        private List<Recipe> _recipes = new List<Recipe>();
+
+        /// <summary>工位下拉的数据源（生成工单时用）</summary>
+        private List<Station> _stations = new List<Station>();
+
+        /// <summary>工单展示行</summary>
+        private List<TaskRow> _taskRows = new List<TaskRow>();
+
+        /// <summary>当前选中的产品 Id，刷新列表后用它把选中行还原回来</summary>
+        private int _currentProductId;
+
+        /// <summary>正在程序化刷新数据源，期间忽略 SelectionChanged / SelectedIndexChanged</summary>
+        private bool _loading;
 
         public VKMainUC()
-            : base("VK主页面", "焊接实时监控：今日产量 / 质量 / 设备与工艺状态")
         {
-            BuildBody(out _lblOutput, out _lblYield, out _lblAlarm, out _lblDevice,
-                      out _lblDeviceInfo, out _lblTask, out _lblProgress, out _lblRecipe,
-                      out _lblParam, out _lblUpdate, out _grid);
+            InitializeComponent();
+        }
 
-            _timer.Interval = 5000;
-            _timer.Tick += Timer_Tick;
+        // =====================================================================================
+        // 生命周期
+        // =====================================================================================
 
-            // 用 Disposed 而不是 HandleDestroyed：句柄重建时定时器不能被销毁
-            Disposed += (s, e) =>
+        /// <summary>首次显示：加载工位下拉、产品列表、工单列表</summary>
+        protected override void OnPageLoaded()
+        {
+            base.OnPageLoaded();
+
+            LoadStations();
+            RefreshAll();
+        }
+
+        /// <summary>每次回到本页：重新查一次（配方/工单可能在别的页面改过）</summary>
+        protected override void OnPageShown()
+        {
+            base.OnPageShown();
+
+            LoadStations();
+            RefreshAll();
+        }
+
+        /// <summary>整页刷新：产品 + 工单</summary>
+        private void RefreshAll()
+        {
+            LoadProducts();
+            LoadTasks();
+        }
+
+        /// <summary>数据库没就绪时用占位标签说明原因，页面其余操作全部跳过，避免抛异常刷屏</summary>
+        private bool EnsureDb()
+        {
+            bool ready = FreeSQLHelper.IsInitialized;
+
+            labelPlaceholder.Visible = !ready;
+            if (!ready)
             {
-                _timer.Stop();
-                _timer.Tick -= Timer_Tick;
-                _timer.Dispose();
-            };
+                labelPlaceholder.Text = "数据库未就绪。\r\n请到「设置页面 → 通讯设置 → 数据库」检查连接，保存后回到本页即可自动加载产品与工单。";
+            }
+
+            return ready;
         }
 
-        #region 界面搭建
+        // =====================================================================================
+        // 产品档案
+        // =====================================================================================
 
-        private void BuildBody(out Label lblOutput, out Label lblYield, out Label lblAlarm, out Label lblDevice,
-            out Label lblDeviceInfo, out Label lblTask, out Label lblProgress, out Label lblRecipe,
-            out Label lblParam, out Label lblUpdate, out DataGridView grid)
+        /// <summary>当前选中的产品，未选中返回 null</summary>
+        private Product CurrentProduct
         {
-            // ---------- 主体：左（KPI + 记录表） / 右（当前工况卡片） ----------
-            TableLayoutPanel layout = new TableLayoutPanel();
-            layout.Dock = DockStyle.Fill;
-            layout.BackColor = Color.Transparent;
-            layout.ColumnCount = 2;
-            layout.RowCount = 1;
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 336F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            get
+            {
+                if (dgvProduct.CurrentRow == null) return null;
 
-            // ---------- 左侧 ----------
-            TableLayoutPanel left = new TableLayoutPanel();
-            left.Dock = DockStyle.Fill;
-            left.BackColor = Color.Transparent;
-            left.ColumnCount = 1;
-            left.RowCount = 2;
-            left.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            left.RowStyles.Add(new RowStyle(SizeType.Absolute, 100F));
-            left.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            left.Margin = new Padding(0);
-
-            // KPI 行：4 张卡等宽铺满
-            TableLayoutPanel kpi = PageUi.KpiRow(
-                PageUi.KpiCard("今日焊次（根）", out lblOutput),
-                PageUi.KpiCard("今日良率", out lblYield),
-                PageUi.KpiCard("未恢复报警", out lblAlarm),
-                PageUi.KpiCard("设备状态", out lblDevice));
-
-            // 记录表卡片
-            Panel gridCard = PageUi.Card();
-            gridCard.Dock = DockStyle.Fill;
-            gridCard.Margin = new Padding(0);
-
-            Label gridTitle = new Label();
-            gridTitle.Text = "今日焊接记录（最近 100 条）";
-            gridTitle.Dock = DockStyle.Top;
-            gridTitle.Height = 34;
-            gridTitle.TextAlign = ContentAlignment.MiddleLeft;
-            gridTitle.Padding = new Padding(12, 0, 0, 0);
-            gridTitle.Font = new Font("微软雅黑", 9.5F, FontStyle.Bold);
-            gridTitle.ForeColor = PageUi.TextColor;
-            gridTitle.BackColor = Color.Transparent;
-
-            grid = PageUi.Grid();
-            grid.Dock = DockStyle.Fill;
-
-            Panel gridInner = new Panel();
-            gridInner.Dock = DockStyle.Fill;
-            gridInner.Padding = new Padding(10, 0, 10, 10);
-            gridInner.BackColor = Color.Transparent;
-            gridInner.Controls.Add(grid);
-
-            gridCard.Controls.Add(gridInner);
-            gridCard.Controls.Add(gridTitle);
-
-            left.Controls.Add(kpi, 0, 0);
-            left.Controls.Add(gridCard, 0, 1);
-
-            // ---------- 右侧：当前工况 ----------
-            Panel infoCard = PageUi.Card();
-            infoCard.Dock = DockStyle.Fill;
-            infoCard.Margin = new Padding(12, 0, 0, 0);
-            infoCard.Padding = new Padding(16, 12, 16, 12);
-
-            TableLayoutPanel info = new TableLayoutPanel();
-            info.Dock = DockStyle.Fill;
-            info.BackColor = Color.Transparent;
-            info.ColumnCount = 1;
-            info.RowCount = 7;
-            info.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            info.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));   // 小标题
-            info.RowStyles.Add(new RowStyle(SizeType.Absolute, 52F));   // 设备
-            info.RowStyles.Add(new RowStyle(SizeType.Absolute, 46F));   // 工单
-            info.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));   // 进度
-            info.RowStyles.Add(new RowStyle(SizeType.Absolute, 46F));   // 配方
-            info.RowStyles.Add(new RowStyle(SizeType.Absolute, 24F));   // 参数标题
-            info.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));   // 参数正文
-
-            Label infoTitle = new Label();
-            infoTitle.Text = "当前工况";
-            infoTitle.Dock = DockStyle.Fill;
-            infoTitle.Font = new Font("微软雅黑", 10.5F, FontStyle.Bold);
-            infoTitle.ForeColor = PageUi.TextColor;
-            infoTitle.TextAlign = ContentAlignment.MiddleLeft;
-            infoTitle.BackColor = Color.Transparent;
-
-            lblDeviceInfo = MakeFieldLabel();
-            lblDeviceInfo.Text = "设备：--";
-
-            lblTask = MakeFieldLabel();
-            lblTask.Text = "工单：--";
-
-            lblProgress = MakeFieldLabel();
-            lblProgress.Text = "进度：--";
-
-            lblRecipe = MakeFieldLabel();
-            lblRecipe.Text = "配方：--";
-
-            Label paramTitle = new Label();
-            paramTitle.Text = "关键工艺参数";
-            paramTitle.Dock = DockStyle.Fill;
-            paramTitle.Font = new Font("微软雅黑", 9F, FontStyle.Bold);
-            paramTitle.ForeColor = PageUi.SubColor;
-            paramTitle.TextAlign = ContentAlignment.MiddleLeft;
-            paramTitle.BackColor = Color.Transparent;
-
-            lblParam = new Label();
-            lblParam.Dock = DockStyle.Fill;
-            lblParam.Font = new Font("微软雅黑", 9F);
-            lblParam.ForeColor = PageUi.TextColor;
-            lblParam.TextAlign = ContentAlignment.TopLeft;
-            lblParam.BackColor = Color.Transparent;
-            lblParam.Text = "暂无配方数据";
-
-            info.Controls.Add(infoTitle, 0, 0);
-            info.Controls.Add(lblDeviceInfo, 0, 1);
-            info.Controls.Add(lblTask, 0, 2);
-            info.Controls.Add(lblProgress, 0, 3);
-            info.Controls.Add(lblRecipe, 0, 4);
-            info.Controls.Add(paramTitle, 0, 5);
-            info.Controls.Add(lblParam, 0, 6);
-            infoCard.Controls.Add(info);
-
-            layout.Controls.Add(left, 0, 0);
-            layout.Controls.Add(infoCard, 1, 0);
-            Body.Controls.Add(layout);
-
-            // ---------- 右上角：刷新时间 ----------
-            lblUpdate = new Label();
-            lblUpdate.AutoSize = true;
-            lblUpdate.Font = new Font("微软雅黑", 9F);
-            lblUpdate.ForeColor = PageUi.SubColor;
-            lblUpdate.Text = "尚未刷新";
-            lblUpdate.Margin = new Padding(0, 4, 0, 0);
-            HeaderRight.Controls.Add(lblUpdate);
-
-            // ---------- 表格列 ----------
-            PageUi.AddColumn(grid, "time", "时间", 55);
-            PageUi.AddColumn(grid, "no", "记录号", 95);
-            PageUi.AddColumn(grid, "current", "电流(A)", 42, DataGridViewContentAlignment.MiddleRight);
-            PageUi.AddColumn(grid, "voltage", "电压(V)", 42, DataGridViewContentAlignment.MiddleRight);
-            PageUi.AddColumn(grid, "duration", "时长(s)", 42, DataGridViewContentAlignment.MiddleRight);
-            PageUi.AddColumn(grid, "result", "结果", 36, DataGridViewContentAlignment.MiddleCenter);
+                return dgvProduct.CurrentRow.DataBoundItem as Product;
+            }
         }
 
-        private static Label MakeFieldLabel()
+        /// <summary>按关键字（编码 / 名称 / 母材）查询产品，空关键字查全部</summary>
+        private void LoadProducts()
         {
-            Label lbl = new Label();
-            lbl.Dock = DockStyle.Fill;
-            lbl.Font = PageUi.BodyFont;
-            lbl.ForeColor = PageUi.TextColor;
-            lbl.TextAlign = ContentAlignment.MiddleLeft;
-            lbl.BackColor = Color.Transparent;
-            return lbl;
+            if (!EnsureDb()) return;
+
+            string keyword = (txtKeyword.Text ?? string.Empty).Trim();
+
+            _loading = true;
+            try
+            {
+                if (keyword.Length == 0)
+                {
+                    _products = FreeSQLHelper.GetList<Product>(null, p => p.Id, false);
+                }
+                else
+                {
+                    _products = FreeSQLHelper.GetList<Product>(
+                        p => p.ProductCode.Contains(keyword)
+                             || p.ProductName.Contains(keyword)
+                             || p.Material.Contains(keyword),
+                        p => p.Id, false);
+                }
+
+                dgvProduct.DataSource = null;
+                dgvProduct.DataSource = _products;
+            }
+            catch (Exception ex)
+            {
+                dgvProduct.DataSource = null;
+                ShowError("产品列表加载失败：" + ex.Message);
+                LogHelper.Error(ex, "VK主页面：产品列表加载失败", MainForm.LogDb);
+            }
+            finally
+            {
+                _loading = false;
+            }
+
+            RestoreProductSelection();
+            UpdateSelectedProductLabels();
+            LoadRecipes();
         }
 
-        #endregion
-
-        #region 数据刷新
-
-        protected override void OnPageLoad()
+        /// <summary>刷新后把选中行还原到原来的产品；找不到就落到第一行</summary>
+        private void RestoreProductSelection()
         {
-            RefreshData();
-            _timer.Start();
+            if (dgvProduct.Rows.Count == 0)
+            {
+                dgvProduct.ClearSelection();
+                return;
+            }
+
+            int targetRow = 0;
+            for (int i = 0; i < dgvProduct.Rows.Count; i++)
+            {
+                Product p = dgvProduct.Rows[i].DataBoundItem as Product;
+                if (p != null && p.Id == _currentProductId)
+                {
+                    targetRow = i;
+                    break;
+                }
+            }
+
+            dgvProduct.CurrentCell = dgvProduct.Rows[targetRow].Cells[0];
+            dgvProduct.Rows[targetRow].Selected = true;
         }
 
-        protected override void OnPageVisible()
+        /// <summary>产品表选中行变化：记住 Id、带出配方</summary>
+        private void dgvProduct_SelectionChanged(object sender, EventArgs e)
         {
-            RefreshData();
-            if (!_timer.Enabled) _timer.Start();
+            if (_loading) return;
+
+            Product p = CurrentProduct;
+            _currentProductId = p == null ? 0 : p.Id;
+
+            UpdateSelectedProductLabels();
+            LoadRecipes();
         }
 
-        private void Timer_Tick(object sender, EventArgs e)
+        /// <summary>双击产品行 = 修改</summary>
+        private void dgvProduct_CellDoubleClick(object sender, DataGridViewCellEventArgs e)
         {
-            RefreshData();
+            if (e.RowIndex < 0) return;
+
+            EditCurrentProduct();
+        }
+
+        private void btnQuery_Click(object sender, EventArgs e)
+        {
+            LoadProducts();
+        }
+
+        private void txtKeyword_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                e.SuppressKeyPress = true;
+                LoadProducts();
+            }
+        }
+
+        /// <summary>新增产品：对话框里带自动编号与查重，保存成功后直接选中新行</summary>
+        private void btnAdd_Click(object sender, EventArgs e)
+        {
+            if (!EnsureDb()) return;
+
+            Product created = ProductEditForm.ShowEdit(this, null);
+            if (created == null) return;
+
+            try
+            {
+                long id = FreeSQLHelper.InsertAndGetId(created);
+                _currentProductId = (int)id;
+
+                LogHelper.Info("新增产品：" + created.ProductCode + " " + created.ProductName, MainForm.LogDb);
+                LoadProducts();
+            }
+            catch (Exception ex)
+            {
+                ShowError("保存产品失败：" + ex.Message);
+                LogHelper.Error(ex, "VK主页面：新增产品失败", MainForm.LogDb);
+            }
+        }
+
+        private void btnEdit_Click(object sender, EventArgs e)
+        {
+            EditCurrentProduct();
+        }
+
+        /// <summary>修改当前产品：对话框内部复制一份，取消不会动原对象</summary>
+        private void EditCurrentProduct()
+        {
+            if (!EnsureDb()) return;
+
+            Product current = CurrentProduct;
+            if (current == null)
+            {
+                ShowInfo("请先在产品列表里选中一行。");
+                return;
+            }
+
+            Product edited = ProductEditForm.ShowEdit(this, current);
+            if (edited == null) return;
+
+            try
+            {
+                // 修改不重建创建时间，避免把 create_time 覆写成 null
+                edited.CreateTime = current.CreateTime;
+
+                FreeSQLHelper.Update(edited);
+
+                LogHelper.Info("修改产品：" + edited.ProductCode + " " + edited.ProductName, MainForm.LogDb);
+                LoadProducts();
+            }
+            catch (Exception ex)
+            {
+                ShowError("保存产品失败：" + ex.Message);
+                LogHelper.Error(ex, "VK主页面：修改产品失败", MainForm.LogDb);
+            }
         }
 
         /// <summary>
-        /// 取一次当天数据并刷新界面。所有查询都包在 Guard 里，
-        /// 数据库临时被锁/表被删也只会在状态栏报错，不会弹崩溃框。
+        /// 删除产品：先查引用。产品被配方或工单引用时不允许删，
+        /// 否则 tb_recipe.product_id / tb_weld_task.product_id 会变成孤儿数据。
         /// </summary>
-        private void RefreshData()
+        private void btnDelete_Click(object sender, EventArgs e)
         {
-            Guard("刷新VK主页面", () =>
+            if (!EnsureDb()) return;
+
+            Product current = CurrentProduct;
+            if (current == null)
             {
-                if (!RequireDb()) return;
+                ShowInfo("请先在产品列表里选中一行。");
+                return;
+            }
 
-                string today = DateTime.Now.ToString("yyyy-MM-dd");
+            try
+            {
+                long recipeCount = FreeSQLHelper.Count<Recipe>(r => r.ProductId == current.Id);
+                long taskCount = FreeSQLHelper.Count<WeldTask>(t => t.ProductId == current.Id);
 
-                // 当天全部焊接记录（数据量：一个班几百条，直接全取再统计）
-                List<WeldRecord> records = FreeSQLHelper.GetList<WeldRecord>(
-                    r => r.StartTime.StartsWith(today), r => r.StartTime, false);
-
-                int total = records.Count;
-                int ok = records.Count(r => r.Result == WeldResult.Ok);
-                double yieldRate = total == 0 ? 0 : ok * 100.0 / total;
-
-                // 未恢复报警条数（0=未恢复）
-                long alarmCount = FreeSQLHelper.Count<Alarm>(a => a.Status == (int)AlarmStatus.Unrecovered);
-
-                // 启用的设备取第一台作为"当前设备"（单机版上位机一般只配一台）
-                Device device = FreeSQLHelper.GetList<Device>(d => d.Enable, d => d.Id).FirstOrDefault();
-
-                // ---------- KPI ----------
-                _lblOutput.Text = total.ToString();
-                _lblYield.Text = total == 0 ? "--" : yieldRate.ToString("0.0") + "%";
-                _lblYield.ForeColor = total == 0 ? PageUi.TextColor
-                    : (yieldRate >= 98 ? PageUi.OkColor : (yieldRate >= 95 ? PageUi.WarnColor : PageUi.ErrorColor));
-
-                _lblAlarm.Text = alarmCount.ToString();
-                _lblAlarm.ForeColor = alarmCount == 0 ? PageUi.OkColor : PageUi.ErrorColor;
-
-                _lblDevice.Text = device == null ? "未配置" : ((DeviceStatus)device.Status).ToText();
-                _lblDevice.ForeColor = device == null ? PageUi.SubColor
-                    : (device.Status == (int)DeviceStatus.Running || device.Status == (int)DeviceStatus.Online
-                        ? PageUi.OkColor
-                        : (device.Status == (int)DeviceStatus.Alarm ? PageUi.ErrorColor : PageUi.WarnColor));
-
-                // ---------- 设备详情 ----------
-                if (device == null)
+                if (recipeCount > 0 || taskCount > 0)
                 {
-                    _lblDeviceInfo.Text = "设备：未在【设备台账】中配置启用设备";
-                }
-                else
-                {
-                    _lblDeviceInfo.Text = string.Format("设备：{0}（{1}）\r\n通讯：{2}  {3}:{4}   状态：{5}",
-                        device.DeviceName, device.DeviceCode,
-                        ((LinkProtocol)device.Protocol).ToText(),
-                        string.IsNullOrEmpty(device.IpAddress) ? "-" : device.IpAddress,
-                        device.Port,
-                        ((DeviceStatus)device.Status).ToText());
+                    ShowInfo(string.Format("产品「{0}」已被 {1} 个配方、{2} 个工单引用，不能删除。\r\n请先处理关联的配方与工单。",
+                        current.ProductName, recipeCount, taskCount));
+                    return;
                 }
 
-                // ---------- 当前工单 / 配方 ----------
-                WeldTask task = FreeSQLHelper.Top<WeldTask>(1,
-                    t => t.Status == TaskStatus.Running, t => t.Id, false).FirstOrDefault();
-
-                if (task == null)
+                if (MessageBox.Show(this,
+                        string.Format("确定删除产品「{0}（{1}）」吗？", current.ProductName, current.ProductCode),
+                        "删除确认", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
                 {
-                    // 没有生产中的工单就退而显示最新一条待生产工单，方便操作员确认接下来做什么
-                    task = FreeSQLHelper.Top<WeldTask>(1,
-                        t => t.Status == TaskStatus.Pending, t => t.Id, false).FirstOrDefault();
+                    return;
                 }
 
-                if (task == null)
-                {
-                    _lblTask.Text = "工单：当前无生产任务";
-                    _lblProgress.Text = "进度：--";
-                }
-                else
-                {
-                    _lblTask.Text = string.Format("工单：{0}\r\n状态：{1}", task.TaskNo, task.Status.ToText());
-                    double percent = task.PlanQty <= 0 ? 0 : task.FinishedQty * 100.0 / task.PlanQty;
-                    _lblProgress.Text = string.Format("进度：{0}/{1} 根（{2:0.0}%）  合格 {3}",
-                        task.FinishedQty, task.PlanQty, percent, task.OkQty);
-                }
+                FreeSQLHelper.DeleteById<Product>(current.Id);
 
-                Recipe recipe = null;
-                if (task != null && task.RecipeId > 0)
-                    recipe = FreeSQLHelper.GetById<Recipe>(task.RecipeId);
+                LogHelper.Info("删除产品：" + current.ProductCode + " " + current.ProductName, MainForm.LogDb);
 
-                if (recipe == null)
-                {
-                    // 没有工单就取默认配方，再退化为任一启用配方
-                    recipe = FreeSQLHelper.First<Recipe>(r => r.IsDefault);
-                    if (recipe == null)
-                        recipe = FreeSQLHelper.GetList<Recipe>(r => r.Status == RecipeStatus.Enabled, r => r.Id).FirstOrDefault();
-                }
-
-                if (recipe == null)
-                {
-                    _lblRecipe.Text = "配方：暂无可用配方";
-                    _lblParam.Text = "请先在【参数管控】或【配方管理】中建立配方。";
-                }
-                else
-                {
-                    _lblRecipe.Text = string.Format("配方：{0} {1}\r\n版本 V{2}   状态 {3}",
-                        recipe.RecipeCode, recipe.RecipeName, recipe.Version, recipe.Status.ToText());
-
-                    _lblParam.Text =
-                        string.Format("焊接电流：{0}\r\n电弧电压：{1}\r\n焊接速度：{2}\r\n送丝速度：{3}\r\n保护气：{4} {5}",
-                            FormatNumber(recipe.WeldCurrent, " A"),
-                            FormatNumber(recipe.WeldVoltage, " V"),
-                            FormatNumber(recipe.WeldSpeed, " mm/min"),
-                            FormatNumber(recipe.WireFeedSpeed, " m/min"),
-                            string.IsNullOrEmpty(recipe.GasType) ? "-" : recipe.GasType,
-                            FormatNumber(recipe.GasFlow, " L/min"));
-                }
-
-                // ---------- 最近记录表 ----------
-                _grid.SuspendLayout();
-                _grid.Rows.Clear();
-
-                foreach (WeldRecord r in records.Take(100))
-                {
-                    string time = string.IsNullOrEmpty(r.StartTime) || r.StartTime.Length < 19
-                        ? r.StartTime
-                        : r.StartTime.Substring(11);
-
-                    int index = _grid.Rows.Add(
-                        time,
-                        r.RecordNo,
-                        r.AvgCurrent.ToString("0.0"),
-                        r.AvgVoltage.ToString("0.0"),
-                        (r.DurationMs / 1000.0).ToString("0.0"),
-                        r.Result.ToText());
-
-                    // 不合格行标红，扫一眼就能发现异常
-                    if (r.Result == WeldResult.Ng)
-                        _grid.Rows[index].DefaultCellStyle.ForeColor = PageUi.ErrorColor;
-                }
-
-                _grid.ResumeLayout();
-
-                _lblUpdate.Text = "更新于 " + DateTime.Now.ToString("HH:mm:ss") + "（每 5 秒自动刷新）";
-                SetStatus(string.Format("今日焊次 {0} 根，合格 {1} 根，不合格 {2} 根；未恢复报警 {3} 条。",
-                    total, ok, total - ok, alarmCount));
-            });
+                _currentProductId = 0;
+                LoadProducts();
+            }
+            catch (Exception ex)
+            {
+                ShowError("删除产品失败：" + ex.Message);
+                LogHelper.Error(ex, "VK主页面：删除产品失败", MainForm.LogDb);
+            }
         }
 
-        private static string FormatNumber(double? value, string unit)
+        private void btnRefreshProduct_Click(object sender, EventArgs e)
         {
-            return value.HasValue ? value.Value.ToString("0.##") + unit : "--";
+            RefreshAll();
         }
 
-        #endregion
-
-        private void InitializeComponent()
+        /// <summary>把当前产品写到底部工单区的提示里</summary>
+        private void UpdateSelectedProductLabels()
         {
-            this.SuspendLayout();
-            // 
-            // VKMainUC
-            // 
-            this.Name = "VKMainUC";
-            this.Size = new System.Drawing.Size(1662, 898);
-            this.ResumeLayout(false);
+            Product p = CurrentProduct;
 
+            lblSelProduct.Text = p == null
+                ? "当前产品：未选择（请在左侧产品列表点一行）"
+                : string.Format("当前产品：{0}（{1}）· {2} · 板厚 {3:0.##}mm · 焊缝 {4:0.#}mm",
+                    p.ProductName, p.ProductCode, p.Material, p.Thickness, p.WeldLength);
+        }
+
+        // =====================================================================================
+        // 配方与参数
+        // =====================================================================================
+
+        /// <summary>当前下拉选中的配方，没有返回 null</summary>
+        private Recipe CurrentRecipe
+        {
+            get { return comboRecipe.SelectedItem as Recipe; }
+        }
+
+        /// <summary>按当前产品带出配方列表：默认配方排在最前，其余按版本倒序</summary>
+        private void LoadRecipes()
+        {
+            if (!EnsureDb())
+            {
+                return;
+            }
+
+            Product p = CurrentProduct;
+
+            _loading = true;
+            try
+            {
+                if (p == null)
+                {
+                    _recipes = new List<Recipe>();
+                }
+                else
+                {
+                    _recipes = FreeSQLHelper.GetList<Recipe>(r => r.ProductId == p.Id, r => r.Version, false);
+                }
+
+                comboRecipe.DataSource = null;
+                comboRecipe.DisplayMember = "RecipeName";
+                comboRecipe.ValueMember = "Id";
+                comboRecipe.DataSource = new List<Recipe>(_recipes);
+            }
+            catch (Exception ex)
+            {
+                ShowError("配方加载失败：" + ex.Message);
+                LogHelper.Error(ex, "VK主页面：配方加载失败", MainForm.LogDb);
+            }
+            finally
+            {
+                _loading = false;
+            }
+
+            if (_recipes.Count == 0)
+            {
+                LoadParams(0);
+                return;
+            }
+
+            // 优先选中默认配方，没有默认就用第一条
+            int index = 0;
+            for (int i = 0; i < _recipes.Count; i++)
+            {
+                if (_recipes[i].IsDefault)
+                {
+                    index = i;
+                    break;
+                }
+            }
+
+            // 程序化选中会触发 SelectedIndexChanged，这里先屏蔽再手动加载一次，避免漏加载或重复加载
+            _loading = true;
+            try
+            {
+                comboRecipe.SelectedIndex = index;
+            }
+            finally
+            {
+                _loading = false;
+            }
+
+            LoadParams(_recipes[index].Id);
+        }
+
+        private void comboRecipe_SelectedIndexChanged(object sender, EventArgs e)
+        {
+            if (_loading) return;
+
+            Recipe r = CurrentRecipe;
+            LoadParams(r == null ? 0 : r.Id);
+        }
+
+        /// <summary>加载某个配方的扩展参数，并把工艺摘要写到下方标签</summary>
+        private void LoadParams(int recipeId)
+        {
+            if (!EnsureDb()) return;
+
+            try
+            {
+                if (recipeId <= 0)
+                {
+                    dgvParam.DataSource = null;
+                    labelRecipeSummary.Text = CurrentProduct == null
+                        ? "配方参数：未选择产品"
+                        : "配方参数：该产品还没有配方（请在「参数管控」页新建配方后回到本页）";
+                    return;
+                }
+
+                List<RecipeParam> list = FreeSQLHelper.GetList<RecipeParam>(p => p.RecipeId == recipeId, p => p.SortNo, true);
+
+                dgvParam.DataSource = null;
+                dgvParam.DataSource = list;
+
+                Recipe r = CurrentRecipe;
+                labelRecipeSummary.Text = r == null
+                    ? string.Format("配方参数：{0} 个扩展参数", list.Count)
+                    : string.Format("配方 {0} v{1} · {2} · 电流 {3} · 电压 {4} · 速度 {5} · 参数 {6} 项",
+                        r.RecipeCode,
+                        r.Version,
+                        WeldMethodText(r.WeldMode),
+                        FormatNullable(r.WeldCurrent, "A"),
+                        FormatNullable(r.WeldVoltage, "V"),
+                        FormatNullable(r.WeldSpeed, "mm/min"),
+                        list.Count);
+            }
+            catch (Exception ex)
+            {
+                dgvParam.DataSource = null;
+                labelRecipeSummary.Text = "配方参数加载失败：" + ex.Message;
+                LogHelper.Error(ex, "VK主页面：配方参数加载失败", MainForm.LogDb);
+            }
+        }
+
+        /// <summary>
+        /// 焊接方式中文名。Entity 里的 ToText() 没有收录 WeldMethod 的中文，
+        /// 这里补一层，避免界面上出现 Laser / MigMag 这样的英文。
+        /// </summary>
+        private static string WeldMethodText(WeldMethod mode)
+        {
+            switch (mode)
+            {
+                case WeldMethod.MigMag: return "MIG/MAG 熔化极";
+                case WeldMethod.Tig: return "TIG 钨极氩弧";
+                case WeldMethod.Laser: return "激光焊";
+                case WeldMethod.Spot: return "点焊";
+                case WeldMethod.Saw: return "埋弧焊";
+                default: return mode.ToString();
+            }
+        }
+
+        /// <summary>可空数值转显示文本，null 显示“—”，避免出现 0 造成误解</summary>
+        private static string FormatNullable(double? value, string unit)
+        {
+            return value.HasValue ? value.Value.ToString("0.##") + " " + unit : "—";
+        }
+
+        // =====================================================================================
+        // 工单
+        // =====================================================================================
+
+        /// <summary>工位下拉：只取启用状态的工位</summary>
+        private void LoadStations()
+        {
+            if (!FreeSQLHelper.IsInitialized) return;
+
+            try
+            {
+                _stations = FreeSQLHelper.GetList<Station>(s => s.Status, s => s.Id, true);
+
+                comboStation.DataSource = null;
+                comboStation.DisplayMember = "StationName";
+                comboStation.ValueMember = "Id";
+                comboStation.DataSource = new List<Station>(_stations);
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Error(ex, "VK主页面：工位加载失败", MainForm.LogDb);
+            }
+        }
+
+        /// <summary>
+        /// 加载工单：外键翻译成名称，状态翻译成中文，并统计待生产/生产中/已完成数量。
+        /// 只取最近 200 条，避免历史工单多了以后打开页面变慢。
+        /// </summary>
+        private void LoadTasks()
+        {
+            if (!EnsureDb()) return;
+
+            try
+            {
+                List<WeldTask> tasks = FreeSQLHelper.Top<WeldTask>(200, null, t => t.Id, false);
+
+                Dictionary<int, string> productNames = BuildNameMap(FreeSQLHelper.GetList<Product>(null), p => p.Id, p => p.ProductName);
+                Dictionary<int, string> recipeNames = BuildNameMap(FreeSQLHelper.GetList<Recipe>(null), r => r.Id, r => r.RecipeName);
+                Dictionary<int, string> stationNames = BuildNameMap(FreeSQLHelper.GetList<Station>(null), s => s.Id, s => s.StationName);
+
+                _taskRows = new List<TaskRow>(tasks.Count);
+
+                long pending = 0, running = 0, completed = 0, terminated = 0;
+
+                foreach (WeldTask t in tasks)
+                {
+                    switch (t.Status)
+                    {
+                        case TaskStatus.Pending: pending++; break;
+                        case TaskStatus.Running: running++; break;
+                        case TaskStatus.Completed: completed++; break;
+                        case TaskStatus.Terminated: terminated++; break;
+                    }
+
+                    _taskRows.Add(new TaskRow
+                    {
+                        Task = t,
+                        Id = t.Id,
+                        TaskNo = t.TaskNo,
+                        ProductName = Lookup(productNames, t.ProductId),
+                        RecipeName = t.RecipeId > 0 ? Lookup(recipeNames, t.RecipeId) : "（未绑定）",
+                        StationName = t.StationId > 0 ? Lookup(stationNames, t.StationId) : "—",
+                        PlanQty = t.PlanQty,
+                        FinishedQty = t.FinishedQty,
+                        OkQty = t.OkQty,
+                        NgQty = t.NgQty,
+                        ProgressText = t.Progress.ToString("0.#") + "%",
+                        StatusText = t.Status.ToText(),
+                        CreateTime = t.CreateTime
+                    });
+                }
+
+                dgvTask.DataSource = null;
+                dgvTask.DataSource = _taskRows;
+
+                ColorTaskStatus();
+
+                labelTaskSummary.Text = string.Format(
+                    "工单统计：共 {0} 条（最近 200 条）· 待生产 {1} · 生产中 {2} · 已完成 {3} · 已终止 {4}",
+                    _taskRows.Count, pending, running, completed, terminated);
+            }
+            catch (Exception ex)
+            {
+                dgvTask.DataSource = null;
+                labelTaskSummary.Text = "工单加载失败：" + ex.Message;
+                LogHelper.Error(ex, "VK主页面：工单加载失败", MainForm.LogDb);
+            }
+        }
+
+        /// <summary>状态列着色：生产中绿、已完成灰、已终止红、待生产深色</summary>
+        private void ColorTaskStatus()
+        {
+            foreach (DataGridViewRow row in dgvTask.Rows)
+            {
+                TaskRow item = row.DataBoundItem as TaskRow;
+                if (item == null || item.Task == null) continue;
+
+                Color color;
+                switch (item.Task.Status)
+                {
+                    case TaskStatus.Running: color = Color.FromArgb(0, 150, 60); break;
+                    case TaskStatus.Completed: color = Color.FromArgb(140, 143, 150); break;
+                    case TaskStatus.Terminated: color = Color.FromArgb(210, 30, 30); break;
+                    case TaskStatus.Paused: color = Color.FromArgb(200, 140, 0); break;
+                    default: color = Color.FromArgb(48, 49, 51); break;
+                }
+
+                row.Cells[colTaskStatus.Index].Style.ForeColor = color;
+            }
+        }
+
+        /// <summary>把列表做成 Id → 名称 的字典，供外键翻译</summary>
+        private static Dictionary<int, string> BuildNameMap<T>(List<T> list, Func<T, int> idSelector, Func<T, string> nameSelector)
+        {
+            Dictionary<int, string> map = new Dictionary<int, string>();
+
+            if (list == null) return map;
+
+            foreach (T item in list)
+            {
+                if (item == null) continue;
+
+                int id = idSelector(item);
+                if (!map.ContainsKey(id)) map.Add(id, nameSelector(item));
+            }
+
+            return map;
+        }
+
+        private static string Lookup(Dictionary<int, string> map, int id)
+        {
+            string name;
+            return map.TryGetValue(id, out name) && !string.IsNullOrWhiteSpace(name) ? name : "（已删除 #" + id + "）";
+        }
+
+        /// <summary>当前选中的工单行</summary>
+        private TaskRow CurrentTaskRow
+        {
+            get
+            {
+                if (dgvTask.CurrentRow == null) return null;
+
+                return dgvTask.CurrentRow.DataBoundItem as TaskRow;
+            }
+        }
+
+        /// <summary>选中工单变化：按状态决定三个动作按钮是否可用</summary>
+        private void dgvTask_SelectionChanged(object sender, EventArgs e)
+        {
+            TaskRow row = CurrentTaskRow;
+
+            bool has = row != null && row.Task != null;
+            bool running = has && row.Task.Status == TaskStatus.Running;
+            bool finished = has && (row.Task.Status == TaskStatus.Completed || row.Task.Status == TaskStatus.Terminated);
+
+            btnStart.Enabled = has && !running && !finished;
+            btnFinish.Enabled = has && !finished;
+            btnTerminate.Enabled = has && !finished;
+        }
+
+        /// <summary>
+        /// 生成工单：产品 + 配方 + 工位 + 计划数量。
+        /// 工单号规则 TK + yyMMdd + 3 位序号，生成时按当天已有条数递增并做重号校验。
+        /// </summary>
+        private void btnGenerate_Click(object sender, EventArgs e)
+        {
+            if (!EnsureDb()) return;
+
+            Product product = CurrentProduct;
+            if (product == null)
+            {
+                ShowInfo("请先在产品列表里选中一个产品。");
+                return;
+            }
+
+            Station station = comboStation.SelectedItem as Station;
+            if (station == null)
+            {
+                ShowInfo("请选择工位（工位来自 tb_station，且必须是启用状态）。");
+                return;
+            }
+
+            Recipe recipe = CurrentRecipe;
+
+            if (recipe == null)
+            {
+                if (MessageBox.Show(this, "该产品还没有可用配方，仍要生成工单吗？\r\n（后续可在「参数管控」页补配方后重新生成）",
+                        "提示", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                {
+                    return;
+                }
+            }
+
+            int planQty = (int)numQty.Value;
+
+            try
+            {
+                // 同一产品已有未完成工单时先提醒，避免重复下单
+                long openCount = FreeSQLHelper.Count<WeldTask>(
+                    t => t.ProductId == product.Id && (t.Status == TaskStatus.Pending || t.Status == TaskStatus.Running));
+
+                if (openCount > 0 &&
+                    MessageBox.Show(this, string.Format("产品「{0}」还有 {1} 个未完成工单，仍要再生成一个吗？",
+                        product.ProductName, openCount),
+                        "重复工单提醒", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                {
+                    return;
+                }
+
+                WeldTask task = new WeldTask
+                {
+                    TaskNo = BuildTaskNo(),
+                    ProductId = product.Id,
+                    RecipeId = recipe == null ? 0 : recipe.Id,
+                    StationId = station.Id,
+                    // 设备优先取配方的绑定设备，其次取工位默认设备
+                    DeviceId = recipe != null ? (recipe.DeviceId ?? 0) : (station.DeviceId ?? 0),
+                    OperatorId = 0,                       // 本版本未接入登录会话，留 0 表示未指定操作员
+                    PlanQty = planQty,
+                    FinishedQty = 0,
+                    OkQty = 0,
+                    NgQty = 0,
+                    Status = TaskStatus.Pending,
+                    CreateTime = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+                    Remark = "VK主页面生成"
+                };
+
+                long id = FreeSQLHelper.InsertAndGetId(task);
+
+                LogHelper.Info(string.Format("生成工单：{0}，产品 {1}，配方 {2}，工位 {3}，计划 {4}",
+                    task.TaskNo, product.ProductName,
+                    recipe == null ? "未绑定" : recipe.RecipeName, station.StationName, planQty),
+                    MainForm.LogProd);
+
+                LoadTasks();
+                SelectTaskRow((int)id);
+            }
+            catch (Exception ex)
+            {
+                ShowError("生成工单失败：" + ex.Message);
+                LogHelper.Error(ex, "VK主页面：生成工单失败", MainForm.LogDb);
+            }
+        }
+
+        /// <summary>生成不重复的工单号：TK + 年月日 + 三位序号</summary>
+        private static string BuildTaskNo()
+        {
+            string prefix = "TK" + DateTime.Now.ToString("yyMMdd");
+
+            int seq = (int)FreeSQLHelper.Count<WeldTask>(t => t.TaskNo.StartsWith(prefix)) + 1;
+
+            for (int i = 0; i < 999; i++)
+            {
+                string candidate = prefix + seq.ToString("000");
+
+                if (!FreeSQLHelper.Exists<WeldTask>(t => t.TaskNo == candidate))
+                    return candidate;
+
+                seq++;
+            }
+
+            // 极端情况（当天 999 单以上）：退化为带时分秒的编号，保证唯一
+            return prefix + DateTime.Now.ToString("HHmmss");
+        }
+
+        /// <summary>生成后把选中行定位到新工单</summary>
+        private void SelectTaskRow(int taskId)
+        {
+            for (int i = 0; i < dgvTask.Rows.Count; i++)
+            {
+                TaskRow row = dgvTask.Rows[i].DataBoundItem as TaskRow;
+                if (row != null && row.Id == taskId)
+                {
+                    dgvTask.CurrentCell = dgvTask.Rows[i].Cells[0];
+                    dgvTask.Rows[i].Selected = true;
+                    return;
+                }
+            }
+        }
+
+        /// <summary>开始生产：计划开始时间、状态改为“生产中”</summary>
+        private void btnStart_Click(object sender, EventArgs e)
+        {
+            TaskRow row = CurrentTaskRow;
+            if (row == null || row.Task == null) return;
+
+            if (row.Task.Status == TaskStatus.Running)
+            {
+                ShowInfo("该工单已经在生产中。");
+                return;
+            }
+
+            try
+            {
+                row.Task.Status = TaskStatus.Running;
+                if (string.IsNullOrWhiteSpace(row.Task.StartTime))
+                    row.Task.StartTime = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+
+                FreeSQLHelper.Update(row.Task);
+
+                LogHelper.Info("工单开始生产：" + row.Task.TaskNo, MainForm.LogProd);
+                LoadTasks();
+                SelectTaskRow(row.Id);
+            }
+            catch (Exception ex)
+            {
+                ShowError("更新工单失败：" + ex.Message);
+                LogHelper.Error(ex, "VK主页面：工单开始失败", MainForm.LogDb);
+            }
+        }
+
+        /// <summary>
+        /// 完工：把完成数量按计划数量回写（本版本没有逐件采集，
+        /// 正式接入焊接记录后应改为按 tb_weld_record 的 OK/NG 条数统计）。
+        /// </summary>
+        private void btnFinish_Click(object sender, EventArgs e)
+        {
+            TaskRow row = CurrentTaskRow;
+            if (row == null || row.Task == null) return;
+
+            if (MessageBox.Show(this,
+                    string.Format("确认工单「{0}」完工？\r\n完成数量将按计划数量 {1} 回写。", row.Task.TaskNo, row.Task.PlanQty),
+                    "完工确认", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            {
+                return;
+            }
+
+            try
+            {
+                row.Task.Status = TaskStatus.Completed;
+                row.Task.EndTime = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                row.Task.FinishedQty = row.Task.PlanQty;
+                row.Task.OkQty = row.Task.PlanQty;
+                row.Task.NgQty = 0;
+
+                FreeSQLHelper.Update(row.Task);
+
+                LogHelper.Info(string.Format("工单完工：{0}，完成 {1} 件", row.Task.TaskNo, row.Task.FinishedQty),
+                    MainForm.LogProd);
+
+                LoadTasks();
+                SelectTaskRow(row.Id);
+            }
+            catch (Exception ex)
+            {
+                ShowError("更新工单失败：" + ex.Message);
+                LogHelper.Error(ex, "VK主页面：工单完工失败", MainForm.LogDb);
+            }
+        }
+
+        /// <summary>终止：不修改完成数量，只记状态与结束时间，便于追溯</summary>
+        private void btnTerminate_Click(object sender, EventArgs e)
+        {
+            TaskRow row = CurrentTaskRow;
+            if (row == null || row.Task == null) return;
+
+            if (MessageBox.Show(this, string.Format("确认终止工单「{0}」？终止后不可再开始。", row.Task.TaskNo),
+                    "终止确认", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            {
+                return;
+            }
+
+            try
+            {
+                row.Task.Status = TaskStatus.Terminated;
+                row.Task.EndTime = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+
+                FreeSQLHelper.Update(row.Task);
+
+                LogHelper.Warn("工单终止：" + row.Task.TaskNo, MainForm.LogProd);
+
+                LoadTasks();
+                SelectTaskRow(row.Id);
+            }
+            catch (Exception ex)
+            {
+                ShowError("更新工单失败：" + ex.Message);
+                LogHelper.Error(ex, "VK主页面：工单终止失败", MainForm.LogDb);
+            }
+        }
+
+        private void btnTaskRefresh_Click(object sender, EventArgs e)
+        {
+            RefreshAll();
+        }
+
+        // =====================================================================================
+        // 提示
+        // =====================================================================================
+
+        private void ShowInfo(string message)
+        {
+            MessageBox.Show(this, message, "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        private void ShowError(string message)
+        {
+            MessageBox.Show(this, message, "出错了", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 }

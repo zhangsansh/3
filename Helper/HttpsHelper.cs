@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Net;
@@ -121,6 +121,11 @@ namespace Helper
 
     public static class HttpsHelper
     {
+        /// <summary>
+        /// 日志分类（对应 Logs 下的子文件夹名），默认 "HTTP"。
+        /// </summary>
+        public static string LogCategory = "HTTP";
+
         private static readonly HttpClient _httpClient;
 
         static HttpsHelper()
@@ -209,7 +214,7 @@ namespace Helper
                 result.StatusCode = 0;
                 result.Error = real.Message;
                 result.ElapsedMs = watch.ElapsedMilliseconds;
-                LogHelper.Error(ex, "HTTPS 请求异常（状态码 " + result.StatusCode + "）");
+                LogHelper.Error(ex, "HTTPS 请求异常（状态码 " + result.StatusCode + "）", LogCategory);
                 return result;
             }
             finally
@@ -231,7 +236,7 @@ namespace Helper
             }
             catch (Exception ex)
             {
-                LogHelper.Error(ex, "HTTPS Get 异常");
+                LogHelper.Error(ex, "HTTPS Get 异常", LogCategory);
                 return null;
             }
         }
@@ -249,7 +254,7 @@ namespace Helper
             }
             catch (Exception ex)
             {
-                LogHelper.Error(ex, "HTTPS PostForm 异常");
+                LogHelper.Error(ex, "HTTPS PostForm 异常", LogCategory);
                 return null;
             }
         }
@@ -267,7 +272,7 @@ namespace Helper
             }
             catch (Exception ex)
             {
-                LogHelper.Error(ex, "HTTPS PostJson 异常");
+                LogHelper.Error(ex, "HTTPS PostJson 异常", LogCategory);
                 return null;
             }
         }

@@ -362,6 +362,18 @@ namespace WindowsFormsApp1
             return (T)GetInstanceCore(typeof(T));
         }
 
+        /// <summary>
+        /// 非泛型版单例入口：类型来自运行时（例如主窗体用一张 Type[] 表批量预建页面，或页面用
+        /// 按钮 Tag 里存的类型切换子页面）时用这个，不用写几十个泛型分支。
+        /// 语义与 GetInstance&lt;T&gt;() 完全一致：同一类型永远返回同一个实例。
+        /// </summary>
+        /// <param name="pageType">UserControl 或 Form 类型</param>
+        /// <returns>已缓存或新建的实例</returns>
+        public static Control GetInstance(Type pageType)
+        {
+            return GetInstanceCore(pageType);
+        }
+
         private static Control GetInstanceCore(Type type)
         {
             if (typeof(UserControl).IsAssignableFrom(type))
@@ -381,6 +393,19 @@ namespace WindowsFormsApp1
             {
                 if (_innerControls.TryGetValue(type, out UserControl uc)) return !uc.IsDisposed;
                 if (_innerForms.TryGetValue(type, out Form frm)) return !frm.IsDisposed;
+                return false;
+            }
+        }
+
+        /// <summary>非泛型版：同上，类型在运行时给（主窗体按 Type[] 表批量预建时要先判断是否已存在）。</summary>
+        public static bool IsInstanceCreated(Type pageType)
+        {
+            if (pageType == null) return false;
+
+            lock (_lockObj)
+            {
+                if (_innerControls.TryGetValue(pageType, out UserControl uc)) return !uc.IsDisposed;
+                if (_innerForms.TryGetValue(pageType, out Form frm)) return !frm.IsDisposed;
                 return false;
             }
         }
@@ -433,6 +458,38 @@ namespace WindowsFormsApp1
             {
                 throw new ArgumentException($"类型 {type.Name} 不支持内嵌，仅支持 Form、UserControl");
             }
+        }
+
+        /// <summary>
+        /// 非泛型版的「取单例 + 放进容器」：与 ShowInContainer&lt;T&gt;(container) 等价，
+        /// 但类型可以在运行时给（按钮 Tag、Type[] 表都可以）。
+        ///
+        /// 内部流程与泛型版一样，保证「不重复打开」：
+        ///   1) GetInstanceCore 按类型查缓存，已有实例直接复用，没有才 new；
+        ///   2) ShowInstanceInContainer 先清空容器再把实例 Dock 进去，
+        ///      所以同一个页面反复切换不会在容器里堆出多份。
+        /// </summary>
+        /// <param name="container">宿主容器，如 splitContainer1.Panel2、panel1</param>
+        /// <param name="pageType">页面类型，需继承 UserControl 或 Form 且有公开无参构造</param>
+        /// <returns>真正显示出来的页面实例；容器或类型不合法时返回 null</returns>
+        public static Control ShowInContainer(Control container, Type pageType)
+        {
+            if (container == null || container.IsDisposed) return null;
+            if (pageType == null) return null;
+
+            Control page = GetInstanceCore(pageType);
+            if (page == null) return null;
+
+            // Form 走内嵌形态，必须关掉 TopLevel 才能作为子控件加进容器
+            Form form = page as Form;
+            if (form != null)
+            {
+                form.TopLevel = false;
+                form.Visible = true;
+            }
+
+            ShowInstanceInContainer(container, page);
+            return page;
         }
         #endregion
 

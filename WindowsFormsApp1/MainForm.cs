@@ -1,42 +1,222 @@
-﻿using System;
-using System.Drawing;
+using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Entity;
 using FreeSql;
 using Helper;
 using Helper.Config;
-using WindowsFormsApp1.Production;
+using Newtonsoft.Json;
+using WindowsFormsApp1.AlarmPages;
+using WindowsFormsApp1.DataPages;
+using WindowsFormsApp1.HomePages;
+using WindowsFormsApp1.IntroductionPages;
+using WindowsFormsApp1.MonitoringPages;
+using WindowsFormsApp1.OperationPages;
+using WindowsFormsApp1.UserPages;
 
 namespace WindowsFormsApp1
 {
     /// <summary>
-    /// 主窗体：负责各协议的初始化（日志 → 数据库 → 设备台账 → S7 → TCP → HTTPS），
-    /// 「开始」按钮负责建立 PLC 连接并把设备置为运行状态。
+    /// 主窗体 = 程序的“装配层 + 调度层”。它自己不画业务界面，只做五件事：
+    ///   1）启动时按固定顺序装配日志、数据库、设备台账、S7、TCP、HTTPS、MQTT；
+    ///   2）把顶部按钮翻译成页面切换，把“开始 / 停止”翻译成生产状态机；
+    ///   3）用状态定时器把各协议状态汇总到 toolStrip1，运行中 PLC 掉线立即停机；
+    ///   4）设置页保存后做热更新（能热更的立即生效，需重连的只提示）；
+    ///   5）对外提供带日志的通讯方法（MqttPublish / TcpBroadcast / HttpPostJson）给子页面用。
+    ///
+    /// 一、启动顺序（InitProtocols，顺序不可随意调换）
+    ///     InitLogging → InitDatabase → InitDevice → ApplySettings
+    ///     → InitS7 → StartTcpServer → InitTcpEvents → InitHttp → InitMqtt
+    ///     · 先有日志，后面每一步的异常才有地方落盘；
+    ///     · 先有数据库，才能读设备台账；
+    ///     · 先有设备台账，ApplySettings 才能在“设置页没填 PLC IP”时回退台账参数。
+    ///     每一步独立 try/catch：单项失败只影响该项；数据库例外——它不成功就不允许开始生产。
+    ///
+    /// 二、线程模型
+    ///     · 界面控件只在 UI 线程改：所有跨线程刷新统一走 RunOnUi（内部 Invoke / BeginInvoke）；
+    ///     · 阻塞操作（PLC 连接、MQTT 连接）放 Task.Run，避免卡住界面；
+    ///     · 协议回调（TCP 收包、MQTT 消息）只写日志，不直接碰控件。
+    ///
+    /// 三、生产状态机
+    ///     已停止(_isRunning=false,_connecting=false)
+    ///        →【开始】→ 连接中(_connecting=true)
+    ///        → 连接成功 → 运行中(_isRunning=true)
+    ///        → 连接失败 → 回已停止（用户取消则静默回退，不弹框）
+    ///     运行中 PLC 掉线由状态定时器发现 → StopProduction 自动停机。
+    ///
+    /// 四、日志
+    ///     根目录 = exe 目录下的 Logs（目录名可配：系统设置.日志.根目录），按连接分文件夹，
+    ///     文件名由 LogHelper 按日期生成（yyyyMMdd.log）。分类名全部来自配置，不在代码里写死。
+    ///
+    /// 五、代码目录（按 region 从上到下）
+    ///     1 配置与常量 / 2 运行期字段 / 3 对外只读属性 / 4 页面单例与清单
+    ///     5 构造与生命周期 / 6 页面初始化与切换 / 7 协议装配 / 8 MQTT
+    ///     9 对外通讯接口 / 10 生产启停 / 11 状态刷新与状态栏 / 12 设置热更新
+    ///     13 数据库回写 / 14 退出清理 / 15 顶部导航 / 16 通用工具
     /// </summary>
     public partial class MainForm : Form
     {
-        #region 常量与字段
+        #region 1. 配置与常量（值全部来自 SettingsConfig.json）
 
-        /// <summary>状态刷新定时器：刷新在线状态、显示时间，掉线时自动停机</summary>
-        private readonly System.Windows.Forms.Timer _statusTimer = new System.Windows.Forms.Timer();
+        /*
+         * 这里的初始值一律在“声明处直接读配置文件”：
+         *     private static readonly RuntimeSettings Config = LoadConfig();
+         * 因此 MainForm 里不再出现任何 IP、端口、串口、日志目录、分类名的字面量。
+         * 配置文件缺键时，RuntimeSettings.Load() 会按默认值补写回文件
+         * （SettingsConfigHelper.EnsureValue + FlushMissing），不需要手工维护 JSON。
+         */
 
-        /// <summary>运行期参数快照：全部来自 SettingsConfig.json（即设置页各控件保存的值）</summary>
-        private RuntimeSettings _settings = new RuntimeSettings();
+        /// <summary>开机读到的配置快照；静态字段初始化与静态方法都用它</summary>
+        private static readonly RuntimeSettings Config = LoadConfig();
 
-        /// <summary>实际使用的 PLC 连接参数：设置页优先，设备台账兜底</summary>
-        private string _plcIp = string.Empty;
-        private int _plcRack;
-        private int _plcSlot = 1;
-        private int _plcCpu;
+        /// <summary>操作日志 / 设备状态回写时使用的操作人（本版本无登录会话，固定为 system）</summary>
+        private const string SystemUser = "system";
 
-        /// <summary>实际使用的 TCP 监听参数</summary>
-        private string _listenIp = "127.0.0.1";
-        private int _listenPort = 8889;
+        /// <summary>通用事件日志的分类兜底名，用于“日志系统还没起来就出错”的极端情况</summary>
+        private const string BootstrapLogCategory = "System";
 
-        /// <summary>数据库是否就绪，未就绪时不允许开始生产</summary>
+        /// <summary>S7 协议固定使用的端口，仅用于校核配置并给出提示</summary>
+        private const int S7FixedPort = 102;
+
+        /// <summary>日志里单条报文的截断长度，避免一包数据把日志刷爆</summary>
+        private const int LogPayloadLimit = 1000;
+
+        // ---------- 通讯日志分类（同时是 Logs 下的子文件夹名，读 系统设置.日志.分类.*）----------
+
+        /// <summary>数据库日志：Logs\Database</summary>
+        public static string LogDb = Config.LogCategoryDb;
+
+        /// <summary>PLC 日志：Logs\PLC</summary>
+        public static string LogPlc = Config.LogCategoryPlc;
+
+        /// <summary>TCP 日志：Logs\TCP</summary>
+        public static string LogTcp = Config.LogCategoryTcp;
+
+        /// <summary>MQTT 日志：Logs\MQTT</summary>
+        public static string LogMqtt = Config.LogCategoryMqtt;
+
+        /// <summary>HTTPS 日志：Logs\HTTP</summary>
+        public static string LogHttp = Config.LogCategoryHttp;
+
+        /// <summary>通用通讯日志：Logs\Communication</summary>
+        public static string LogComm = Config.LogCategoryComm;
+
+        // ---------- 业务日志分类 ----------
+
+        /// <summary>设置相关：Logs\Settings</summary>
+        public static string LogSettings = Config.LogCategorySettings;
+
+        /// <summary>设备台账相关：Logs\Device</summary>
+        public static string LogDevice = Config.LogCategoryDevice;
+
+        /// <summary>页面相关：Logs\Page</summary>
+        public static string LogPage = Config.LogCategoryPage;
+
+        /// <summary>生产启停：Logs\Production</summary>
+        public static string LogProd = Config.LogCategoryProd;
+
+        /// <summary>日志根目录名（相对 exe 目录）</summary>
+        public static string LogRoot = Config.LogRootFolder;
+
+        /// <summary>窗口标题；状态提示统一追加在后面（见 ShowStatus）</summary>
+        private static string _appTitle = Config.AppTitle;
+
+        /// <summary>读配置；文件损坏 / 被占用等异常时退回内置默认值，保证窗体一定能打开</summary>
+        private static RuntimeSettings LoadConfig()
+        {
+            try
+            {
+                return RuntimeSettings.Load();
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Error(ex, "读取 SettingsConfig.json 失败，使用内置默认值", BootstrapLogCategory);
+                return new RuntimeSettings();
+            }
+        }
+
+        /// <summary>
+        /// 运行期读配置：与 LoadConfig 同样安全，但把异常写进设置日志。
+        /// 用于 OnLoad、开始前校验、设置保存后刷新等“随时可能重新读”的场景。
+        /// </summary>
+        private RuntimeSettings LoadSettingsSafe()
+        {
+            try
+            {
+                return RuntimeSettings.Load();
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Error(ex, "重新读取 SettingsConfig.json 失败，沿用当前参数", LogSettings);
+                return _settings ?? Config;
+            }
+        }
+
+        #endregion
+
+        #region 2. 运行期字段
+
+        // ---------- 2.1 基础设施 ----------
+
+        /// <summary>状态刷新定时器：按配置间隔（默认 1 秒）刷新状态栏并检测 PLC 掉线</summary>
+        private readonly Timer _statusTimer = new Timer();
+
+        /// <summary>运行期参数快照：初值取配置，设置页保存后重新 Load 覆盖</summary>
+        private RuntimeSettings _settings = Config;
+
+        /// <summary>是否已执行退出清理，避免重复释放</summary>
+        private bool _shutdown;
+
+        // ---------- 2.2 PLC 连接参数（初值取配置，设置页为空时回退设备台账）----------
+
+        /// <summary>实际使用的 PLC IP</summary>
+        private string _plcIp = Config.PlcIp;
+
+        /// <summary>机架号（通讯设置.PLC.机架号）</summary>
+        private int _plcRack = Config.PlcRack;
+
+        /// <summary>槽号（通讯设置.PLC.槽号）</summary>
+        private int _plcSlot = Config.PlcSlot;
+
+        /// <summary>CPU 型号（S7CpuType 整型值，取设备台账，无设备时取配置默认值）</summary>
+        private int _plcCpu = Config.DefaultPlcCpuCode;
+
+        // ---------- 2.3 上位机 TCP 监听 ----------
+
+        /// <summary>监听 IP（通讯设置.上位机TCP.监听IP）</summary>
+        private string _listenIp = Config.ListenIp;
+
+        /// <summary>监听端口（通讯设置.上位机TCP.监听端口）</summary>
+        private int _listenPort = Config.ListenPort;
+
+        /// <summary>监听到底有没有起来（启动失败时状态栏标红）</summary>
+        private bool _tcpReady;
+
+        /// <summary>TCP 回调是否已挂接，避免重复订阅导致同一事件写两条日志</summary>
+        private bool _tcpCallbacksBound;
+
+        // ---------- 2.4 MQTT ----------
+
+        /// <summary>MQTT 客户端；未启用或初始化失败时为 null，对外发布统一走 MqttPublish</summary>
+        private MqttHelper _mqtt;
+
+        /// <summary>本次生效的 MQTT 配置（状态栏判断“是否启用”时用）</summary>
+        private MqttConfig _mqttConfig;
+
+        /// <summary>MQTT 参数签名：设置保存后比对它决定要不要重连</summary>
+        private string _mqttSignature = string.Empty;
+
+        /// <summary>MQTT 是否被手动断开（此时状态显示“已断开”，点「重连 MQTT」恢复）</summary>
+        private bool _mqttStopped;
+
+        // ---------- 2.5 数据库 ----------
+
+        /// <summary>数据库是否就绪；未就绪不允许开始生产</summary>
         private bool _dbReady;
 
         /// <summary>本次实际连上的数据库文件（绝对路径），用于识别设置变更</summary>
@@ -45,221 +225,502 @@ namespace WindowsFormsApp1
         /// <summary>当前设备台账（tb_device 中第一条启用记录）</summary>
         private Device _currentDevice;
 
-        /// <summary>是否已开始生产（PLC 已连接、按钮已切换）</summary>
+        // ---------- 2.6 生产状态 ----------
+
+        /// <summary>是否已进入运行态（PLC 已连上）</summary>
         private bool _isRunning;
 
-        /// <summary>当前设备台账，供子页面读取</summary>
+        /// <summary>是否正在连接 PLC（此时“开始”禁用、“停止”用于取消）</summary>
+        private bool _connecting;
+
+        /// <summary>连接过程中用户点了“停止”，连接返回后据此静默回退</summary>
+        private bool _startCancelled;
+
+        #endregion
+
+        #region 3. 对外只读属性（供子页面 / 业务代码读取）
+
+        /// <summary>当前设备台账，可能为 null</summary>
         public Device CurrentDevice { get { return _currentDevice; } }
 
         /// <summary>是否处于运行状态</summary>
         public bool IsRunning { get { return _isRunning; } }
 
-        /// <summary>当前生效的运行参数（只读快照），供子页面读取</summary>
+        /// <summary>当前生效的运行参数快照（只读）</summary>
         public RuntimeSettings Settings { get { return _settings; } }
 
+        /// <summary>PLC 通讯超时（毫秒），非法值回退到统一默认值</summary>
+        private int PlcTimeoutMs
+        {
+            get { return _settings.PlcTimeoutMs > 0 ? _settings.PlcTimeoutMs : RuntimeSettings.DefaultPlcTimeoutMs; }
+        }
+
+        /// <summary>PLC 端口（S7 协议固定 102，仅用于日志核对）</summary>
+        public int PlcPort { get { return _settings.PlcPort; } }
+
+        /// <summary>PLC 读取周期（毫秒）</summary>
+        public int PlcReadCycleMs { get { return _settings.PlcReadCycleMs; } }
+
+        /// <summary>PLC 写入周期（毫秒）</summary>
+        public int PlcWriteCycleMs { get { return _settings.PlcWriteCycleMs; } }
+
+        /// <summary>DB 块号：写控制</summary>
+        public int DbWriteControl { get { return _settings.DbWriteControl; } }
+
+        /// <summary>DB 块号：读状态</summary>
+        public int DbReadStatus { get { return _settings.DbReadStatus; } }
+
+        /// <summary>DB 块号：工艺参数</summary>
+        public int DbProcessParam { get { return _settings.DbProcessParam; } }
+
+        /// <summary>上位系统 MES 地址（未启用时也可能有值，仅供参考）</summary>
+        public string MesIp { get { return _settings.MesIp; } }
+
+        /// <summary>上位系统 MES 端口</summary>
+        public int MesPort { get { return _settings.MesPort; } }
+
+        /// <summary>焊机串口（Modbus RTU）</summary>
+        public string WeldComPort { get { return _settings.WeldComPort; } }
+
+        /// <summary>扫码枪串口</summary>
+        public string ScannerComPort { get { return _settings.ScannerComPort; } }
+
+        /// <summary>TCP 心跳间隔（秒）</summary>
+        public int TcpHeartbeatSec { get { return _settings.TcpHeartbeatSec; } }
+
+        /// <summary>MQTT 当前是否在线（未启用或初始化失败时为 false）</summary>
+        public bool MqttOnline
+        {
+            get
+            {
+                MqttHelper mqtt = _mqtt;
+                return mqtt != null && mqtt.IsConnected;
+            }
+        }
+
         #endregion
 
-        #region 窗口单例引用（统一由 FormFactory 创建与缓存）
+        #region 4. 页面单例与页面清单（统一由 FormFactory 创建与缓存）
 
         /*
-         * 所有页面都不再 new，也不在主窗体里各自存一份私有字段，
-         * 而是统一从 FormFactory.GetInstance<T>() 取「进程级单例」：
-         *   - 同一类型全程序只有一个实例，主窗体、子页面、弹窗取到的都是同一个对象；
-         *   - 静态属性只做转发，不持有状态，实例的生命周期完全由 FormFactory 管理；
-         *   - MainForm 关闭时调用 FormFactory.CloseAll() 统一释放，下次取会自动重建。
+         * 所有页面都不 new，也不在主窗体里各存一份私有字段，而是统一从 FormFactory 取“进程级单例”：
+         *   · 同一类型全程序只有一个实例，主窗体、子页面、弹窗取到的都是同一个对象；
+         *   · 生命周期由 FormFactory 管理，主窗体关闭时 CloseAll 统一释放，下次取自动重建。
+         *
+         * 为什么还要 TopPageTypes / SubPageTypes 两张表：
+         *   项目共 8 个一级页面 + 31 个二级子页面，若逐个写静态属性 + 逐个 new，代码会散且容易绕过工厂；
+         *   把类型集中登记后，启动时按表遍历即可全部建好；新增页面只要在表里加一行。
          */
 
-        /// <summary>主页面单例</summary>
-        public static HomePageUC HomePage
-        {
-            get { return FormFactory.GetInstance<HomePageUC>(); }
-        }
+        /// <summary>主页面单例（初始页面）</summary>
+        public static HomePageUC HomePage { get { return FormFactory.GetInstance<HomePageUC>(); } }
 
         /// <summary>数据页面单例</summary>
-        public static DataPageUC DataPage
-        {
-            get { return FormFactory.GetInstance<DataPageUC>(); }
-        }
+        public static DataPageUC DataPage { get { return FormFactory.GetInstance<DataPageUC>(); } }
 
         /// <summary>监控页面单例</summary>
-        public static MonitionPageUC MonitorPage
-        {
-            get { return FormFactory.GetInstance<MonitionPageUC>(); }
-        }
+        public static MonitionPageUC MonitorPage { get { return FormFactory.GetInstance<MonitionPageUC>(); } }
 
         /// <summary>手动操作页面单例</summary>
-        public static OpenrationPageUC OperationPage
-        {
-            get { return FormFactory.GetInstance<OpenrationPageUC>(); }
-        }
+        public static OpenrationPageUC OperationPage { get { return FormFactory.GetInstance<OpenrationPageUC>(); } }
 
         /// <summary>系统设置页面单例</summary>
-        public static SettingPageUC SettingPage
-        {
-            get { return FormFactory.GetInstance<SettingPageUC>(); }
-        }
+        public static SettingPageUC SettingPage { get { return FormFactory.GetInstance<SettingPageUC>(); } }
 
         /// <summary>报警页面单例</summary>
-        public static AlarmPageUC AlarmPage
-        {
-            get { return FormFactory.GetInstance<AlarmPageUC>(); }
-        }
+        public static AlarmPageUC AlarmPage { get { return FormFactory.GetInstance<AlarmPageUC>(); } }
 
-        /// <summary>用户登录页面单例</summary>
-        public static UserPageUC UserPage
-        {
-            get { return FormFactory.GetInstance<UserPageUC>(); }
-        }
+        /// <summary>用户页面单例</summary>
+        public static UserPageUC UserPage { get { return FormFactory.GetInstance<UserPageUC>(); } }
 
         /// <summary>资料中心页面单例</summary>
-        public static IntroductionPageUC IntroductionPage
+        public static IntroductionPageUC IntroductionPage { get { return FormFactory.GetInstance<IntroductionPageUC>(); } }
+
+        /// <summary>一级页面：主窗体顶部按钮对应的大页面（顺序 = 启动时的初始化顺序）</summary>
+        public static readonly Type[] TopPageTypes =
         {
-            get { return FormFactory.GetInstance<IntroductionPageUC>(); }
+            typeof(HomePageUC),          // 首页
+            typeof(MonitionPageUC),      // 实时监控
+            typeof(OpenrationPageUC),    // 手动操作
+            typeof(DataPageUC),          // 数据统计
+            typeof(AlarmPageUC),         // 报警
+            typeof(UserPageUC),          // 用户
+            typeof(IntroductionPageUC),  // 资料中心
+            typeof(SettingPageUC)        // 系统设置（构造函数会读 SettingsConfig.json，放最后）
+        };
+
+        /// <summary>
+        /// 二级页面：各一级页面左侧按钮对应的子页面，共 31 个。
+        /// 分组顺序与界面按钮顺序一致，方便对照界面排查。
+        /// </summary>
+        public static readonly Type[] SubPageTypes =
+        {
+            // 首页（HomePageUC）
+            typeof(HomeMainUC), typeof(VKMainUC), typeof(OEERecordUC), typeof(DataChartUC),
+            typeof(PartsControlUC), typeof(ParamControlUC), typeof(TimeDetailUC), typeof(PHMRecordUC),
+
+            // 实时监控（MonitionPageUC）
+            typeof(InputMonitoringUC), typeof(OutputMonitoringUC),
+
+            // 手动操作（OpenrationPageUC）
+            typeof(MechanismOperationUC), typeof(TraceUC), typeof(SFCModuleUC),
+            typeof(PressureCurveUC), typeof(WeldingMachineUC),
+
+            // 数据统计（DataPageUC）
+            typeof(OutputStatisticsUC), typeof(MaterialScrapStatisticsUC), typeof(TimeStatisticsUC),
+            typeof(OEEChartUC), typeof(FixtureStatisticsUC), typeof(CylinderStatisticsUC),
+            typeof(HistoricalStatisticsUC), typeof(VisionCPKUC), typeof(EnergySavingStatisticsUC),
+
+            // 报警（AlarmPageUC）
+            typeof(CurrentAlarmUC), typeof(AlarmHistoryUC), typeof(Top10AlarmsUC),
+            typeof(OperationLogUC), typeof(AlarmNavigationUC),
+
+            // 用户（UserPageUC）
+            typeof(FingerprintEnrollmentUC), typeof(UserInformationUC)
+        };
+
+        /// <summary>页面全集：一级 + 二级，启动初始化与退出清理都按它遍历</summary>
+        public static IEnumerable<Type> AllPageTypes
+        {
+            get { return TopPageTypes.Concat(SubPageTypes); }
         }
 
-        /// <summary>页面单例是否已全部初始化完成</summary>
-        private bool _pagesReady;
+        /// <summary>
+        /// 按类型取页面单例：没有就创建，已有就复用（进程级缓存）。
+        /// 子页面、一级页面、主窗体三方取同一类型拿到的是同一个对象。
+        /// </summary>
+        public static Control GetPage(Type pageType)
+        {
+            return pageType == null ? null : FormFactory.GetInstance(pageType);
+        }
+
+        /// <summary>泛型版，等价于 FormFactory.GetInstance&lt;T&gt;()</summary>
+        public static T GetPage<T>() where T : Control, new()
+        {
+            return FormFactory.GetInstance<T>();
+        }
+
+        /// <summary>
+        /// 把指定类型的页面显示到任意容器（供页面之间跳转、或二次开发嵌入新页面）。
+        /// 内部先清空容器再 Dock，重复调用不会叠加出多份。
+        /// </summary>
+        public static Control ShowPageIn(Control container, Type pageType)
+        {
+            return FormFactory.ShowInContainer(container, pageType);
+        }
 
         #endregion
+
+        #region 5. 构造与窗体生命周期
 
         public MainForm()
         {
             InitializeComponent();
 
-            // 状态栏只保留设计器里的原始标签控件，这里先用空文本盖掉设计器占位文字
-            toolStripLabel1.Text = "数据库：--";
-            toolStripLabel2.Text = "设备：--";
-            toolStripLabel3.Text = "PLC：--";
-            toolStripLabel4.Text = "TCP：--";
-            toolStripLabel5.Text = string.Empty;
-            toolStripLabel6.Text = string.Empty;
-            toolStripLabel7.Text = string.Empty;
-            toolStripLabel8.Text = string.Empty;
+            // 运行期按钮状态统一由 UpdateStartButtons 管理，这里先摆到“停止”态
+            _isRunning = false;
+            UpdateStartButtons();
 
-            _statusTimer.Interval = 1000;
+            // 暂停功能本版本未实现，置灰避免误点（按钮保留，便于后续扩展）
+            Pausebutton.Enabled = false;
+
+            // 状态定时器：只在窗体存在期间运行，退出时在 OnFormClosing 停止
+            _statusTimer.Interval = Config.StatusRefreshMs;
             _statusTimer.Tick += StatusTimer_Tick;
 
-            // 设置页点“保存”落盘后会触发 Saved，这里立刻刷新参数，不用重启程序
+            // 设置页保存落盘后会触发 Saved，这里立刻做热更新，不用重启程序
             SettingsConfigHelper.Saved += OnSettingsSaved;
 
-            // 设计器里没挂 Click 的 4 个导航按钮，这里统一补上，
-            // 保证 8 个页面都能进入，且全部走同一套导航方法
-            MonitoringPagebutton.Click += MonitoringPagebutton_Click;
-            Operationbutton.Click += Operationbutton_Click;
-            Alarmbutton.Click += Alarmbutton_Click;
-            UserPagebutton.Click += UserPagebutton_Click;
+            // 导航按钮在这里统一绑定：BindClick 先退订再订阅，避免 Designer 与本文件各绑一次
+            BindClick(HomePagebutton, HomePagebutton_Click);
+            BindClick(DataPagebutton, DataPagebutton_Click);
+            BindClick(MonitoringPagebutton, MonitoringPagebutton_Click);
+            BindClick(Operationbutton, Operationbutton_Click);
+            BindClick(SettingPagebutton, SettingPagebutton_Click);
+            BindClick(Alarmbutton, Alarmbutton_Click);
+            BindClick(UserPagebutton, UserPagebutton_Click);
+            BindClick(IntroductionPagebutton, IntroductionPagebutton_Click);
         }
 
-        #region 窗体生命周期
+        /// <summary>绑定按钮点击：先退订再订阅，保证同一个处理方法只挂一次</summary>
+        private static void BindClick(Button button, EventHandler handler)
+        {
+            if (button == null || handler == null) return;
+
+            button.Click -= handler;
+            button.Click += handler;
+        }
 
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
 
-            Text = "焊接机上位机系统 V1.0";
+            // 重新读一次配置（设置页可能在上次退出前改过），并把标题 / 日志分类落到静态字段
+            _settings = LoadSettingsSafe();
+            ApplyBaseSettings(_settings);
 
-            // 先把 8 个页面单例全部创建好，再初始化协议、再显示默认页：
-            // 单例只构造一次，后续点按钮直接取同一个对象，不再重复 new
+            Text = _appTitle;
+
+            // 先把页面单例建好，再装配协议，最后显示默认的主页面
             InitializePages();
-
             InitProtocols();
-
-            // 启动默认显示主页面
             ShowPage(HomePage);
+
+            // 窗口尺寸与页面承载区对齐（不同 DPI/字体缩放下 panel1 会被自动缩放，窗口小了会裁掉页面）
+            FitClientToPageArea();
+
+            // 状态栏持续刷新（客户端上下线、MQTT 状态都靠它显示），运行中掉线也靠它发现
+            _statusTimer.Start();
+        }
+
+        /// <summary>
+        /// 让窗口刚好容纳页面承载区 panel1。
+        ///
+        /// 背景：panel1 在设计器里是固定坐标 + 固定尺寸（没有 Dock），
+        /// WinForms 会按 AutoScaleDimensions 对它做自动缩放，所以设计器里写的 1700×1250
+        /// 到运行期可能变成别的尺寸；如果这时窗口客户区比它小，页面底部或右侧就会被裁掉。
+        /// 这里直接读 panel1 实际的 Right/Bottom，把客户区撑到够用，并把最小尺寸锁在同一水平。
+        /// </summary>
+        private void FitClientToPageArea()
+        {
+            if (panel1 == null || panel1.IsDisposed) return;
+
+            const int margin = 12;   // 与设计器的右边距 / 下边距保持一致
+
+            int needClientWidth = panel1.Right + margin;
+            int needClientHeight = panel1.Bottom + margin;
+
+            // 边框 + 标题栏占的差值，换算成窗体整体尺寸
+            System.Drawing.Size borderSize = new System.Drawing.Size(Width - ClientSize.Width, Height - ClientSize.Height);
+
+            MinimumSize = new System.Drawing.Size(needClientWidth + borderSize.Width, needClientHeight + borderSize.Height);
+
+            if (ClientSize.Width < needClientWidth || ClientSize.Height < needClientHeight)
+            {
+                ClientSize = new System.Drawing.Size(
+                    Math.Max(ClientSize.Width, needClientWidth),
+                    Math.Max(ClientSize.Height, needClientHeight));
+            }
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
+            // 先摘事件，避免退出过程中设置页或定时器再回调进来
             SettingsConfigHelper.Saved -= OnSettingsSaved;
+            _statusTimer.Tick -= StatusTimer_Tick;
+            _statusTimer.Stop();
 
             ShutdownProtocols();
 
-            // 释放工厂缓存里的所有内嵌页面（含未被 panel1 承载的），
-            // 避免窗体关闭后仍有控件实例存活
+            // 释放工厂缓存里的所有内嵌页面（含未被 panel1 承载的）
             FormFactory.CloseAll();
 
             base.OnFormClosing(e);
         }
 
+        /// <summary>
+        /// 按当前状态刷新“开始 / 停止”两个按钮：
+        /// 连接中 → 开始禁用（防重复点）、停止可用（用于取消连接）；
+        /// 运行中 → 开始禁用、停止可用；
+        /// 空闲   → 开始可用、停止禁用。
+        /// </summary>
+        private void UpdateStartButtons()
+        {
+            if (Startbutton == null || Stopbutton == null) return;
+
+            Startbutton.Enabled = !_connecting && !_isRunning;
+            Startbutton.Text = _connecting ? "连接中..." : "开始";
+            Stopbutton.Enabled = _connecting || _isRunning;
+        }
+
         #endregion
 
-        #region 协议初始化
+        #region 6. 页面初始化与切换
 
         /// <summary>
-        /// 统一初始化全部窗口单例：全部走 FormFactory.GetInstance&lt;T&gt;()，
-        /// 每个类型在进程内只创建一个实例，创建后由 FormFactory 缓存。
-        /// 其中 SettingPageUC 的构造函数会把 7 个分节建好并从 SettingsConfig.json 读值，
-        /// 放在这里预建，用户点“系统设置”时就不会再卡一次。
+        /// 统一初始化全部窗口单例：一级页面 8 个 + 二级子页面 31 个，每个类型进程内只创建一个实例。
+        /// 预建的目的：
+        ///   1）用户第一次点按钮时不用再等构造函数跑（设置页要读 json、页面要建表格列）；
+        ///   2）启动阶段就能把“某个页面构造异常”记进日志，而不是等用户点到才崩；
+        ///   3）页面互相引用的都是同一份实例，不存在“A 页数据与 B 页不一致”。
         /// </summary>
         private void InitializePages()
         {
             try
             {
-                // 逐个触发单例创建；属性 getter 内部就是 FormFactory.GetInstance<T>()
-                HomePageUC home = HomePage;
-                DataPageUC data = DataPage;
-                MonitionPageUC monitor = MonitorPage;
-                OpenrationPageUC operation = OperationPage;
-                SettingPageUC setting = SettingPage;
-                AlarmPageUC alarm = AlarmPage;
-                UserPageUC user = UserPage;
-                IntroductionPageUC introduction = IntroductionPage;
+                int topCreated = InitializePageSet(TopPageTypes, "一级页面");
+                int subCreated = InitializePageSet(SubPageTypes, "二级子页面");
 
-                _pagesReady = home != null && data != null && monitor != null &&
-                              operation != null && setting != null && alarm != null &&
-                              user != null && introduction != null;
-
-                LogHelper.Info("8 个页面单例已初始化（FormFactory 进程级缓存），配置：" +
-                               SettingsConfigHelper.FilePath, "Page");
+                LogHelper.Info(string.Format(
+                    "页面初始化完成：一级 {0} 个（本次新建 {1}），二级 {2} 个（本次新建 {3}），" +
+                    "全部由 FormFactory 进程级缓存托管，配置：{4}",
+                    TopPageTypes.Length, topCreated, SubPageTypes.Length, subCreated,
+                    SettingsConfigHelper.FilePath), LogPage);
             }
             catch (Exception ex)
             {
-                _pagesReady = false;
                 // 初始化失败不影响协议启动，点按钮时还会从单例入口再取一次
-                LogHelper.Error(ex, "页面单例初始化失败", "Page");
+                LogHelper.Error(ex, "页面单例初始化失败", LogPage);
             }
         }
 
         /// <summary>
-        /// 把指定页面单例显示到 panel1。传的是 MainForm 的静态单例属性，
-        /// 由 FormFactory 负责清理容器、Dock 填充与置前。
+        /// 按类型表逐个取单例（不存在则由工厂创建）。单个页面构造失败只跳过它自己，
+        /// 不连累后面的页面，也不让主窗体打不开。
+        /// </summary>
+        /// <param name="pageTypes">页面类型表</param>
+        /// <param name="label">日志分组名</param>
+        /// <returns>本次真正新建的页面数量</returns>
+        private static int InitializePageSet(Type[] pageTypes, string label)
+        {
+            if (pageTypes == null) return 0;
+
+            int created = 0;
+
+            foreach (Type pageType in pageTypes)
+            {
+                if (pageType == null) continue;
+
+                try
+                {
+                    // 已被其它页面构造时带起来的，不再重复取
+                    if (FormFactory.IsInstanceCreated(pageType)) continue;
+
+                    if (FormFactory.GetInstance(pageType) != null) created++;
+                }
+                catch (Exception ex)
+                {
+                    LogHelper.Error(ex, label + "初始化失败：" + pageType.Name, LogPage);
+                }
+            }
+
+            return created;
+        }
+
+        /// <summary>
+        /// 把指定页面显示到 panel1。已经在 panel1 里的页面直接置前，不再清空重加，避免切换闪烁。
         /// </summary>
         private void ShowPage(Control page)
         {
             if (IsDisposed || panel1 == null || panel1.IsDisposed) return;
 
-            if (page == null)
+            if (page == null || page.IsDisposed)
             {
-                LogHelper.Warn("页面实例未初始化（_pagesReady=" + _pagesReady + "），忽略本次切换", "Page");
+                LogHelper.Warn("页面实例未初始化，忽略本次切换", LogPage);
+                return;
+            }
+
+            if (page.Parent == panel1)
+            {
+                page.BringToFront();
                 return;
             }
 
             FormFactory.ShowInstanceInContainer(panel1, page);
         }
 
+        /// <summary>泛型导航：没建过就由 FormFactory 创建，建过就切回来</summary>
+        public void NavigateTo<T>() where T : Control, new()
+        {
+            ShowPage(FormFactory.GetInstance<T>());
+        }
+
         /// <summary>
-        /// 依次初始化：日志 → 数据库 → 设备台账 → S7 → TCP 服务 → HTTPS 客户端。
-        /// 每项独立 try/catch，单项失败不影响其它协议，失败原因统一落日志。
+        /// 把子页面显示到指定容器（一般是父页面的 splitContainer1.Panel2）。
+        /// 同一类型的子页面始终是同一实例，反复调用只是切换显示。
+        /// </summary>
+        public void NavigateToSubPage<T>(Control container) where T : Control, new()
+        {
+            FormFactory.ShowInContainer(container, typeof(T));
+        }
+
+        #endregion
+
+        #region 7. 协议装配
+
+        /// <summary>
+        /// 按固定顺序装配各协议，每一步独立 try/catch，单项失败不影响其它协议。
+        /// 顺序：日志 → 数据库 → 设备台账 → 应用设置 → S7 → TCP → TCP 回调 → HTTPS → MQTT。
         /// </summary>
         private void InitProtocols()
         {
-            LogHelper.Info("================ 程序启动 ================");
+            // 设置已在 OnLoad 读过；这里兜底一次（例如设置页保存后单独重建协议栈的场景）
+            if (_settings == null) _settings = LoadSettingsSafe();
 
-            // 先读设置：后面的 S7 / TCP / HTTPS 参数都取这里的值
-            ApplySettings(RuntimeSettings.Load());
+            // 标题、日志根目录、10 个日志分类名都来自配置，必须先落到字段上再开日志
+            ApplyBaseSettings(_settings);
 
-            InitDatabase();
-            InitDevice();
-            InitS7();
-           
-            InitHttp();
+            // 第一步就把日志目录和各协议的日志分类定下来，后面所有初始化异常都能落到对应文件夹
+            InitLogging();
+
+            LogHelper.Info("================ 程序启动 ================", LogComm);
+
+            RuntimeSettings settings = _settings;
+
+            InitDatabase();           // 1. 数据库（FreeSqlHelper）
+            InitDevice();             // 2. 设备台账（ApplySettings 的回退依赖它）
+            ApplySettings(settings);  // 3. 把设置落到字段
+            InitS7();                 // 4. S7 连接参数（S7PlcHelper）
+            StartTcpServer();         // 5. TCP 监听（TcpSocketHelper）
+            InitTcpEvents();          // 6. TCP 客户端 / 收包回调（写 Logs\TCP）
+            InitHttp();               // 7. HTTPS（HttpsHelper）
+            InitMqtt();               // 8. MQTT（MqttHelper）
 
             RefreshStatusLabels();
         }
 
         /// <summary>
+        /// 把「系统设置」分节里跟界面、日志有关的值落到静态字段：
+        /// 窗口标题、日志根目录、10 个日志分类名。现场改名不用重新编译。
+        /// </summary>
+        private static void ApplyBaseSettings(RuntimeSettings s)
+        {
+            if (s == null) return;
+
+            if (!string.IsNullOrWhiteSpace(s.AppTitle)) _appTitle = s.AppTitle.Trim();
+            if (!string.IsNullOrWhiteSpace(s.LogRootFolder)) LogRoot = s.LogRootFolder.Trim();
+
+            LogDb = Pick(s.LogCategoryDb, "Database");
+            LogPlc = Pick(s.LogCategoryPlc, "PLC");
+            LogTcp = Pick(s.LogCategoryTcp, "TCP");
+            LogMqtt = Pick(s.LogCategoryMqtt, "MQTT");
+            LogHttp = Pick(s.LogCategoryHttp, "HTTP");
+            LogComm = Pick(s.LogCategoryComm, "Communication");
+            LogSettings = Pick(s.LogCategorySettings, "Settings");
+            LogDevice = Pick(s.LogCategoryDevice, "Device");
+            LogPage = Pick(s.LogCategoryPage, "Page");
+            LogProd = Pick(s.LogCategoryProd, "Production");
+        }
+
+        /// <summary>
+        /// 日志初始化：Logs 根目录设在 exe 目录下（即项目输出目录），各协议各占一个子文件夹，
+        /// 文件名由 LogHelper 按日期生成（yyyyMMdd.log）。
+        /// </summary>
+        private void InitLogging()
+        {
+            try
+            {
+                LogHelper.BaseLogRoot = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, LogRoot);
+
+                // 各协议内部的异常也落到自己的文件夹，不混进默认的 System
+                S7PlcHelper.LogCategory = LogPlc;
+                TcpSocketHelper.LogCategory = LogTcp;
+                HttpsHelper.LogCategory = LogHttp;
+
+                LogHelper.Info("日志根目录：" + LogHelper.BaseLogRoot +
+                               "（按连接分文件夹，文件名按日期 yyyyMMdd 命名）", LogComm);
+            }
+            catch (Exception ex)
+            {
+                // 日志目录不可写时仍要保证程序能启动
+                LogHelper.Error(ex, "日志目录初始化失败", LogComm);
+            }
+        }
+
+        /// <summary>
         /// 把设置快照落到实际使用的字段上。
-        /// PLC 参数取「设置页」的值；设置页没填时回退到设备台账，避免旧版本配置直接连不上。
+        /// PLC 参数取设置页的值；设置页没填时回退设备台账，避免旧配置直接连不上。
+        /// 调用前必须已执行 InitDevice()，否则回退拿不到设备。
         /// </summary>
         private void ApplySettings(RuntimeSettings settings)
         {
@@ -267,9 +728,12 @@ namespace WindowsFormsApp1
             _settings = settings;
 
             if (settings.AddedKeys != null && settings.AddedKeys.Length > 0)
+            {
                 LogHelper.Warn("配置文件缺少 " + settings.AddedKeys.Length + " 项，已按默认值补写：" +
-                               string.Join("、", settings.AddedKeys), "Settings");
+                               string.Join("、", settings.AddedKeys), LogSettings);
+            }
 
+            // PLC 参数：设置页为空才回退台账，避免覆盖用户明确填写的值
             string ip = settings.PlcIp;
             int rack = settings.PlcRack;
             int slot = settings.PlcSlot;
@@ -279,23 +743,74 @@ namespace WindowsFormsApp1
                 ip = _currentDevice.IpAddress;
                 rack = _currentDevice.RackNo;
                 slot = _currentDevice.SlotNo;
-                LogHelper.Warn("设置页未配置 PLC IP，回退使用设备台账参数：" + ip, "PLC");
+                LogHelper.Warn("设置页未配置 PLC IP，回退使用设备台账参数：" + ip, LogPlc);
             }
 
             _plcIp = ip == null ? string.Empty : ip.Trim();
             _plcRack = rack;
             _plcSlot = slot;
-            if (_currentDevice != null) _plcCpu = _currentDevice.CpuType;
 
+            // CPU 型号来自设备台账；没有设备时保留配置里的默认型号
+            _plcCpu = _currentDevice == null ? settings.DefaultPlcCpuCode : _currentDevice.CpuType;
+
+            // 上位机 TCP 监听地址
             _listenIp = settings.ListenIp;
             _listenPort = settings.ListenPort;
 
-            LogHelper.Info("运行参数：" + settings.Describe(), "Settings");
+            // 状态栏刷新周期跟着配置文件走（配置了非法值就沿用当前间隔）
+            if (_statusTimer != null && settings.StatusRefreshMs > 0)
+                _statusTimer.Interval = settings.StatusRefreshMs;
+
+            // S7 是固定 102 端口的协议：配置填了别的值只提醒，不偷偷改
+            if (settings.PlcEnabled && settings.PlcPort != S7FixedPort)
+            {
+                LogHelper.Warn("配置文件里的 PLC 端口是 " + settings.PlcPort +
+                               "，S7 协议固定使用 102，请确认真实需求（当前仍按 102 连接）", LogPlc);
+            }
+
+            LogHelper.Info("运行参数：" + settings.Describe(), LogSettings);
+
+            // 再按分节打印一份“从配置文件读到的通讯参数”，方便现场对着配置文件排错
+            LogCommSettings(settings);
+        }
+
+        /// <summary>
+        /// 把配置里各协议的关键参数逐项写进启动日志。
+        /// 这些值全部来自 SettingsConfig.json（缺键已在 Load 时按默认值补写），代码里没有硬编码。
+        /// </summary>
+        private void LogCommSettings(RuntimeSettings s)
+        {
+            if (s == null) return;
+
+            LogHelper.Info(string.Format(
+                "PLC：启用={0} 型号={1} IP={2} 机架={3} 槽={4} 端口={5} 读周期={6}ms 写周期={7}ms 超时={8}ms 重连={9}s DB(写控制/读状态/工艺)={10}/{11}/{12}",
+                s.PlcEnabled, s.PlcModel, s.PlcIp, s.PlcRack, s.PlcSlot, s.PlcPort,
+                s.PlcReadCycleMs, s.PlcWriteCycleMs, s.PlcTimeoutMs, s.PlcReconnectSec,
+                s.DbWriteControl, s.DbReadStatus, s.DbProcessParam), LogPlc);
+
+            LogHelper.Info(string.Format("上位机TCP：监听={0}:{1} 心跳={2}s",
+                s.ListenIp, s.ListenPort, s.TcpHeartbeatSec), LogTcp);
+
+            LogHelper.Info(string.Format(
+                "焊机：启用={0} 方式={1} 串口={2} 波特率={3} 数据位={4} 停止位={5} 校验={6} 协议={7} 站号={8} 超时={9}ms 重试={10}",
+                s.WeldEnabled, s.WeldConnMode, s.WeldComPort, s.WeldBaudRate, s.WeldDataBits, s.WeldStopBits,
+                s.WeldParity, s.WeldProtocol, s.WeldStation, s.WeldTimeoutMs, s.WeldRetry), LogComm);
+
+            LogHelper.Info(string.Format("扫码枪：启用={0} 串口={1} 波特率={2} 结束符={3} 超时={4}ms",
+                s.ScannerEnabled, s.ScannerComPort, s.ScannerBaudRate, s.ScannerTerminator, s.ScannerTimeoutMs), LogComm);
+
+            LogHelper.Info(string.Format("上位系统MES：启用={0} 协议={1} {2}:{3} 从站={4} 轮询={5}ms 心跳={6}s",
+                s.MesEnabled, "Modbus TCP", s.MesIp, s.MesPort, s.MesSlaveId,
+                s.MesPollMs, s.MesHeartbeatSec), LogComm);
+
+            LogHelper.Info(string.Format("通用：通讯日志={0} 日志级别={1} 断线缓存={2} 自动重连={3} 状态刷新={4}ms UserAgent={5}",
+                s.CommLog, s.LogLevel, s.BufferCount, s.AutoReconnect, s.StatusRefreshMs, s.UserAgent), LogComm);
         }
 
         /// <summary>
         /// 数据库：SQLite + FreeSql。文件路径、连接超时、是否自动建表全部取自
-        /// 「系统设置 → 通讯设置 → 数据库」，相对路径按 exe 所在目录解析。
+        /// “系统设置 → 通讯设置 → 数据库”，相对路径按 exe 所在目录解析。
+        /// 失败即视为不可开始生产，直接提示用户去设置页改。
         /// </summary>
         private void InitDatabase()
         {
@@ -305,7 +820,7 @@ namespace WindowsFormsApp1
                 {
                     _dbReady = false;
                     _dbFileInUse = string.Empty;
-                    LogHelper.Warn("设置页已停用数据库，跳过初始化", "Database");
+                    LogHelper.Warn("设置页已停用数据库，跳过初始化", LogDb);
                     return;
                 }
 
@@ -313,21 +828,28 @@ namespace WindowsFormsApp1
                 if (!File.Exists(dbFile))
                     throw new FileNotFoundException("数据库文件不存在：" + dbFile);
 
-                // 连接串与设置页「测试连接」用同一个拼串方法，保证测什么就连什么
+                // SQL 日志：仅“通讯日志”打开且日志级别为 Debug 时记录，避免生产环境日志暴涨
+                bool logSql = _settings.CommLog &&
+                              string.Equals(_settings.LogLevel, "Debug", StringComparison.OrdinalIgnoreCase);
+
+                // 连接串与设置页“测试连接”用同一个拼串方法，保证测什么就连什么
                 FreeSQLHelper.Init(_settings.BuildDbConnectionString(), DataType.Sqlite,
-                    _settings.DbAutoSync, null);
+                    _settings.DbAutoSync,
+                    logSql ? (Action<string>)(sql => LogHelper.Info("[SQL] " + sql, LogDb)) : null);
 
                 _dbReady = FreeSQLHelper.IsInitialized;
                 _dbFileInUse = dbFile;
 
                 LogHelper.Info("数据库初始化完成：" + dbFile +
                                "（超时 " + _settings.DbTimeoutSec + " 秒，" +
-                               (_settings.DbAutoSync ? "自动建表" : "不自动建表") + "）", "Database");
+                               (_settings.DbAutoSync ? "自动建表" : "不自动建表") +
+                               (logSql ? "，SQL 日志开启" : "，SQL 日志关闭") + "）", LogDb);
             }
             catch (Exception ex)
             {
                 _dbReady = false;
-                LogHelper.Error(ex, "数据库初始化失败");
+                _dbFileInUse = string.Empty;
+                LogHelper.Error(ex, "数据库初始化失败", LogDb);
 
                 MessageBox.Show(
                     "数据库初始化失败，程序无法开始生产。\r\n" + ex.Message +
@@ -339,17 +861,19 @@ namespace WindowsFormsApp1
         /// <summary>设备台账：取第一条启用的设备，通讯参数以台账为准</summary>
         private void InitDevice()
         {
+            _currentDevice = null;
+
             if (!_dbReady) return;
 
             try
             {
-                _currentDevice = FreeSQLHelper
-                    .GetList<Device>(d => d.Enable, d => d.Id)
+                _currentDevice = (FreeSQLHelper.GetList<Device>(d => d.Enable, d => d.Id) ??
+                                  Enumerable.Empty<Device>())
                     .FirstOrDefault();
 
                 if (_currentDevice == null)
                 {
-                    LogHelper.Warn("tb_device 中没有启用的设备，请先在设备台账中配置", "Device");
+                    LogHelper.Warn("tb_device 中没有启用的设备，请先在设备台账中配置", LogDevice);
                     return;
                 }
 
@@ -359,184 +883,589 @@ namespace WindowsFormsApp1
                     _currentDevice.IpAddress,
                     _currentDevice.Port,
                     ((LinkProtocol)_currentDevice.Protocol).ToText(),
-                    ((S7CpuType)_currentDevice.CpuType).ToText()), "Device");
+                    ((S7CpuType)_currentDevice.CpuType).ToText()), LogDevice);
             }
             catch (Exception ex)
             {
                 _currentDevice = null;
-                LogHelper.Error(ex, "读取设备台账失败", "Device");
+                LogHelper.Error(ex, "读取设备台账失败", LogDevice);
             }
         }
 
-        /// <summary>S7：只设置连接参数，真正连接放在「开始」按钮，避免启动时卡界面</summary>
+        /// <summary>S7：只设置连接参数，真正连接放在“开始”按钮，避免启动时卡界面</summary>
         private void InitS7()
         {
             try
             {
                 if (!_settings.PlcEnabled)
                 {
-                    LogHelper.Warn("设置页已停用 PLC 通讯，跳过 S7 初始化", "PLC");
+                    LogHelper.Warn("设置页已停用 PLC 通讯，跳过 S7 初始化", LogPlc);
                     return;
                 }
 
                 if (string.IsNullOrWhiteSpace(_plcIp))
                 {
-                    LogHelper.Warn("PLC 未配置 IP 地址（设置页与设备台账均为空），跳过 S7 初始化", "PLC");
+                    LogHelper.Warn("PLC 未配置 IP 地址（设置页与设备台账均为空），跳过 S7 初始化", LogPlc);
                     return;
                 }
 
                 S7PlcHelper.Init(_plcIp, _plcRack, _plcSlot, _plcCpu);
 
                 LogHelper.Info(string.Format("S7 参数初始化完成：{0} Rack={1} Slot={2} 超时={3}ms 重连={4}s",
-                    _plcIp, _plcRack, _plcSlot, _settings.PlcTimeoutMs, _settings.PlcReconnectSec), "PLC");
+                    _plcIp, _plcRack, _plcSlot, PlcTimeoutMs, _settings.PlcReconnectSec), LogPlc);
             }
             catch (Exception ex)
             {
-                LogHelper.Error(ex, "S7 参数初始化失败", "PLC");
+                LogHelper.Error(ex, "S7 参数初始化失败", LogPlc);
             }
         }
 
         /// <summary>
-        /// TCP：启动监听，交给 TcpCommandServer 处理命令（PING/COUNT?/BIND#条码/WELD#OK/START/STOP…）。
-        /// 命令 → 反馈 → 生产计数 → 绑码 → MES 上传 这条完整链路在 TcpCommandServer 与
-        /// ProductionCenter 里实现，主窗体只负责把服务拉起来。
+        /// TCP 监听：先停旧监听再按当前设置启动（StopServer 幂等，未启动时什么也不做）。
+        /// 启动失败只记日志，不影响主界面和其它协议（常见原因是端口被占用）。
         /// </summary>
-        private void InitTcpServer()
+        private void StartTcpServer()
         {
+            _tcpReady = false;
+
             try
             {
-                TcpCommandServer.Start(_listenIp, _listenPort);
-                ProductionCenter.LoadCurrentTask();   // 启动即接上「生产中」的工单，页面直接有数据
-                LogHelper.Info("TCP 命令服务已启动，监听 " + _listenIp + ":" + _listenPort, "Communication");
+                TcpSocketHelper.StopServer();
+
+                IPAddress address;
+                if (!IPAddress.TryParse(_listenIp, out address))
+                    throw new FormatException("监听 IP 格式不正确：" + _listenIp);
+
+                TcpSocketHelper.StartServer(address.ToString(), _listenPort);
+                _tcpReady = true;
+
+                LogHelper.Info(string.Format("TCP 监听已启动：{0}:{1}", _listenIp, _listenPort), LogTcp);
             }
             catch (Exception ex)
             {
-                LogHelper.Error(ex, "TCP 服务启动失败（端口 " + _listenPort + "）", "Communication");
+                _tcpReady = false;
+                LogHelper.Error(ex, string.Format("TCP 监听启动失败（{0}:{1}）", _listenIp, _listenPort), LogTcp);
             }
         }
 
-        /// <summary>HTTPS：HttpClient 是懒加载的静态实例，这里设置超时和公共请求头即可</summary>
+        /// <summary>HTTPS：HttpClient 是懒加载静态实例，这里只设超时与公共请求头</summary>
         private void InitHttp()
         {
             try
             {
                 HttpsHelper.SetTimeout(_settings.UploadTimeoutSec);
-                HttpsHelper.SetCommonHeader("User-Agent", "WeldHmi/1.0");
+
+                // User-Agent 也取自配置（通讯设置.通用.UserAgent），不写死在代码里
+                HttpsHelper.SetCommonHeader("User-Agent",
+                    string.IsNullOrWhiteSpace(_settings.UserAgent)
+                        ? RuntimeSettings.DefaultUserAgent
+                        : _settings.UserAgent);
+
                 LogHelper.Info("HTTPS 客户端初始化完成，超时 " + _settings.UploadTimeoutSec + " 秒，上传地址 " +
-                    (_settings.UploadEnabled ? _settings.UploadUrl : "未启用"), "Communication");
+                               (_settings.UploadEnabled ? _settings.UploadUrl : "未启用"), LogHttp);
             }
             catch (Exception ex)
             {
-                LogHelper.Error(ex, "HTTPS 客户端初始化失败", "Communication");
+                LogHelper.Error(ex, "HTTPS 客户端初始化失败", LogHttp);
             }
+        }
+
+        /// <summary>
+        /// 挂接 TCP 服务端回调：客户端上下线与收到的报文都记到 Logs\TCP。
+        /// 回调由 TcpSocketHelper 的工作线程触发，这里只写日志、不改界面（界面由定时器刷新）。
+        /// </summary>
+        private void InitTcpEvents()
+        {
+            if (_tcpCallbacksBound) return;
+
+            TcpSocketHelper.OnClientConnected = client =>
+            {
+                LogHelper.Info("TCP 客户端接入：" + DescribeTcpClient(client) +
+                               "，当前在线 " + TcpSocketHelper.GetConnectedClientCount() + " 个", LogTcp);
+            };
+
+            TcpSocketHelper.OnServerReceiveMessage = (client, message) =>
+            {
+                // 收包日志可能很密，受“通讯日志”开关控制
+                if (!_settings.CommLog) return;
+
+                LogHelper.Info("TCP 收到 [" + DescribeTcpClient(client) + "] " +
+                               Shorten(message, LogPayloadLimit), LogTcp);
+            };
+
+            TcpSocketHelper.OnClientDisconnected = client =>
+            {
+                LogHelper.Warn("TCP 客户端断开：" + DescribeTcpClient(client) +
+                               "，当前在线 " + TcpSocketHelper.GetConnectedClientCount() + " 个", LogTcp);
+            };
+
+            _tcpCallbacksBound = true;
+            LogHelper.Info("TCP 回调已挂接（接入 / 断开 / 收包均写入 Logs\\" + LogTcp + "）", LogTcp);
         }
 
         #endregion
 
-        #region 开始 / 停止
+        #region 8. MQTT 客户端
 
+        /// <summary>
+        /// MQTT 初始化：从「通讯设置.MQTT」读参数（缺键由 MqttConfig.Load 自动补建），
+        /// 建好客户端后挂事件、后台连接，不阻塞界面启动。
+        /// 参数签名未变则沿用现有连接，避免无关设置保存也触发重连。
+        /// </summary>
+        /// <param name="config">已读好的配置；null 时内部重新读取</param>
+        private void InitMqtt(MqttConfig config = null)
+        {
+            try
+            {
+                if (config == null) config = MqttConfig.Load();
+                _mqttConfig = config;
+
+                if (config.AddedKeys != null && config.AddedKeys.Length > 0)
+                {
+                    LogHelper.Info("MQTT 配置缺少 " + config.AddedKeys.Length + " 项，已按默认值补写：" +
+                                   string.Join("、", config.AddedKeys), LogMqtt);
+                }
+
+                string error = config.Validate();
+                if (!string.IsNullOrEmpty(error))
+                    LogHelper.Warn("MQTT 参数待修正：" + error + "（仍按当前值尝试连接）", LogMqtt);
+
+                // 连接签名一致且客户端还在，说明参数没变，直接复用
+                string signature = BuildMqttSignature(config);
+                if (_mqtt != null && signature == _mqttSignature)
+                {
+                    RefreshStatusLabels();
+                    return;
+                }
+
+                // 参数变了：先摘引用再释放，避免旧连接和事件残留在界面上
+                DisposeMqtt();
+                _mqttSignature = signature;
+
+                if (!config.Enabled)
+                {
+                    LogHelper.Warn("设置已停用 MQTT 通讯，跳过初始化", LogMqtt);
+                    RefreshStatusLabels();
+                    return;
+                }
+
+                MqttHelper mqtt = new MqttHelper(config, true);
+                mqtt.Connected += Mqtt_Connected;
+                mqtt.Disconnected += Mqtt_Disconnected;
+                mqtt.Error += Mqtt_Error;
+                mqtt.MessageReceived += Mqtt_MessageReceived;
+
+                _mqtt = mqtt;
+                _mqttStopped = false;   // 新建连接即视为“已恢复”
+
+                LogHelper.Info("MQTT 参数就绪：" + config.Describe(), LogMqtt);
+
+                // 订阅主题（通讯设置.MQTT.订阅主题）由 MqttHelper 连接成功后自动完成，
+                // 这里不重复 SubscribeAll，避免同一主题订阅两次。
+                ConnectMqttInBackground(mqtt, config);
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Error(ex, "MQTT 初始化失败", LogMqtt);
+            }
+        }
+
+        /// <summary>
+        /// 后台发起 MQTT 连接。失败原因与后续每次重连都由 MqttHelper 自己写日志（一行一条），
+        /// 这里只负责发起首次连接，并在客户端已被替换时安静退出。
+        /// </summary>
+        private void ConnectMqttInBackground(MqttHelper mqtt, MqttConfig config)
+        {
+            if (mqtt == null) return;
+
+            Task.Run(() =>
+            {
+                try
+                {
+                    if (!ReferenceEquals(_mqtt, mqtt)) return;   // 期间被重新初始化过
+
+                    if (!mqtt.Connect() && ReferenceEquals(_mqtt, mqtt))
+                    {
+                        LogHelper.Info("MQTT 首次连接未建立，后台每 " + config.ReconnectSeconds +
+                                       " 秒自动重试（Broker 未启动时会持续显示离线）", LogMqtt);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    LogHelper.Error(ex, "MQTT 连接线程异常", LogMqtt);
+                }
+            });
+        }
+
+        /// <summary>释放当前 MQTT 客户端（先摘引用再释放，避免事件线程拿到半死对象）</summary>
+        private void DisposeMqtt()
+        {
+            MqttHelper old = _mqtt;
+            _mqtt = null;
+            if (old == null) return;
+
+            try
+            {
+                old.Dispose();       // 释放日志由 MqttHelper.Dispose 负责，这里不重复写
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Error(ex, "释放 MQTT 客户端失败", LogMqtt);
+            }
+        }
+
+        /// <summary>用参数拼一个签名，设置页保存后比对它决定是否需要重连</summary>
+        private static string BuildMqttSignature(MqttConfig config)
+        {
+            if (config == null) return string.Empty;
+
+            string topics = config.SubscribeTopics == null
+                ? string.Empty
+                : string.Join(",", config.SubscribeTopics);
+
+            return string.Join("|",
+                config.Enabled, config.Server, config.Port, config.ClientId,
+                config.Username, config.Password, config.KeepAliveSeconds,
+                config.CleanSession, config.UseTls, config.SubscribeQos, topics);
+        }
+
+        /// <summary>只处理当前客户端的事件，旧客户端释放过程中的残留事件直接忽略</summary>
+        private bool IsCurrentMqtt(object sender)
+        {
+            return sender != null && ReferenceEquals(sender, _mqtt);
+        }
+
+        private void Mqtt_Connected(object sender, EventArgs e)
+        {
+            if (!IsCurrentMqtt(sender)) return;
+
+            MqttConfig config = _mqttConfig;
+            LogHelper.Info("MQTT 已连接：" +
+                           (config == null
+                               ? "参数未知"
+                               : config.Server + ":" + config.Port + " ClientId=" + config.ClientId),
+                           LogMqtt);
+
+            RefreshStatusLabels();
+            ShowStatus("MQTT 已连接");
+        }
+
+        private void Mqtt_Disconnected(object sender, EventArgs e)
+        {
+            if (!IsCurrentMqtt(sender)) return;
+
+            MqttConfig config = _mqttConfig;
+
+            // 具体断开原因由 MqttHelper 写入同一文件夹，这里只记一条状态，便于扫日志定位
+            LogHelper.Warn("MQTT 状态：离线" +
+                           (config != null && config.AutoReconnect
+                               ? "（自动重连已开启，间隔 " + config.ReconnectSeconds + " 秒）"
+                               : "（自动重连未开启）"), LogMqtt);
+
+            RefreshStatusLabels();
+        }
+
+        private void Mqtt_Error(object sender, MqttErrorEventArgs e)
+        {
+            if (!IsCurrentMqtt(sender) || e == null) return;
+
+            // 连接失败属于可恢复场景（服务端没启动、网络未恢复都会这样，之后会自动重连），
+            // 只记一行原因，不刷整段堆栈；其它操作失败保留堆栈，便于定位代码问题。
+            if (string.Equals(e.Operation, "连接", StringComparison.Ordinal))
+            {
+                LogHelper.Warn("MQTT 连接失败：" +
+                               (e.Exception == null ? "未知原因" : e.Exception.Message), LogMqtt);
+                return;
+            }
+
+            LogHelper.Error(e.Exception, "MQTT " + e.Operation + " 失败", LogMqtt);
+        }
+
+        private void Mqtt_MessageReceived(object sender, MqttMessageEventArgs e)
+        {
+            if (!IsCurrentMqtt(sender) || e == null || !_settings.CommLog) return;
+
+            LogHelper.Info(string.Format("MQTT 收到 [{0}] {1}（QoS={2}{3}）",
+                e.Topic,
+                Shorten(e.Payload, LogPayloadLimit),
+                e.QualityOfServiceLevel,
+                e.Retain ? "，保留消息" : string.Empty), LogMqtt);
+        }
+
+        #endregion
+
+        #region 9. 对外通讯接口（带日志，供子页面调用）
+
+        /// <summary>
+        /// 发布 MQTT 消息（同步调用，内部由 MqttHelper 线程池投递），收发都记到 Logs\MQTT。
+        /// 未连接时按配置进离线缓存并返回 false。
+        /// </summary>
+        public bool MqttPublish(string topic, string payload,
+            MqttQosLevel qos = MqttQosLevel.AtLeastOnce, bool retain = false)
+        {
+            MqttHelper mqtt = _mqtt;
+
+            if (mqtt == null)
+            {
+                LogHelper.Warn("MQTT 未初始化，消息未发送：" + topic, LogMqtt);
+                return false;
+            }
+
+            bool ok = mqtt.Publish(topic, payload, qos, retain);
+
+            if (ok)
+            {
+                LogHelper.Info(string.Format("MQTT 发布 [{0}] {1}（QoS={2}{3}）",
+                    topic, Shorten(payload, LogPayloadLimit), qos, retain ? "，保留" : string.Empty), LogMqtt);
+            }
+            else
+            {
+                LogHelper.Warn("MQTT 发布未送达（可能已进离线缓存），主题：" + topic +
+                               "，待发 " + mqtt.PendingCount + " 条", LogMqtt);
+            }
+
+            return ok;
+        }
+
+        /// <summary>广播给全部 TCP 客户端，并记录到 Logs\TCP</summary>
+        public void TcpBroadcast(string message)
+        {
+            if (!_tcpReady)
+            {
+                LogHelper.Warn("TCP 监听未启动，广播取消：" + Shorten(message, 200), LogTcp);
+                return;
+            }
+
+            try
+            {
+                TcpSocketHelper.Broadcast(message);
+                LogHelper.Info("TCP 广播（在线 " + TcpSocketHelper.GetConnectedClientCount() +
+                               " 个）：" + Shorten(message, LogPayloadLimit), LogTcp);
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Error(ex, "TCP 广播失败", LogTcp);
+            }
+        }
+
+        /// <summary>
+        /// HTTPS POST JSON（对象自动序列化），地址、耗时、状态码与失败原因都记到 Logs\HTTP。
+        /// tag 用于日志里区分业务（如“焊接记录上传”）。
+        /// </summary>
+        public HttpResult HttpPostJson(string url, object data, string tag = "上传")
+        {
+            if (string.IsNullOrWhiteSpace(url))
+            {
+                LogHelper.Warn(tag + "：HTTPS 地址为空，请求取消", LogHttp);
+                return new HttpResult { Success = false, Error = "地址为空" };
+            }
+
+            string json;
+            try
+            {
+                // string 视为已序列化好的报文，其余对象统一走 JSON 序列化
+                json = data is string ? (string)data : JsonConvert.SerializeObject(data);
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Error(ex, tag + "：请求体序列化失败", LogHttp);
+                return new HttpResult { Success = false, Error = "序列化失败：" + ex.Message };
+            }
+
+            HttpResult result = HttpsHelper.PostJsonEx(url, json, _settings.UploadTimeoutSec);
+
+            if (result.Success)
+            {
+                LogHelper.Info(string.Format("{0} 成功：POST {1}，状态码 {2}，耗时 {3}ms，响应 {4}",
+                    tag, url, result.StatusCode, result.ElapsedMs, Shorten(result.Body, 500)), LogHttp);
+            }
+            else
+            {
+                LogHelper.Warn(string.Format("{0} 失败：POST {1}，状态码 {2}，耗时 {3}ms，原因 {4}",
+                    tag, url, result.StatusCode, result.ElapsedMs, result.Error), LogHttp);
+            }
+
+            return result;
+        }
+
+        #endregion
+
+        #region 10. 生产启停
+
+        /// <summary>
+        /// 开始生产：校验前置条件 → 后台连接 PLC（连接期间可取消）→ 成功后进入运行态。
+        /// async void 只用于事件处理器；内部异常全部自行消化，不抛回消息循环。
+        /// </summary>
         private async void Startbutton_Click(object sender, EventArgs e)
         {
-            if (_isRunning) return;
+            if (_shutdown || _isRunning || _connecting) return;
 
-            if (!_dbReady)
-            {
-                MessageBox.Show(
-                    _settings.DbEnabled
-                        ? "数据库未就绪，无法开始生产。\r\n请到「系统设置 → 通讯设置 → 数据库」用「测试连接」检查后重启程序。"
-                        : "设置页已停用数据库，无法开始生产。",
-                    "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
+            if (!CheckStartPreconditions()) return;
 
-            if (_currentDevice == null)
-            {
-                MessageBox.Show("未找到启用的设备，请先在设备台账中配置。", "提示",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
-            if (string.IsNullOrWhiteSpace(_plcIp))
-            {
-                MessageBox.Show("PLC 未配置 IP 地址，请到「系统设置 → 通讯设置」中填写后保存。", "提示",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
-            if ((LinkProtocol)_currentDevice.Protocol != LinkProtocol.S7)
-            {
-                MessageBox.Show(
-                    "当前设备通讯协议为 " + ((LinkProtocol)_currentDevice.Protocol).ToText() +
-                    "，本版本仅实现 S7 连接。",
-                    "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
-            // 连接前重新取一次设置，保证用的是设置页最新保存的参数
-            ApplySettings(RuntimeSettings.Load());
-            S7PlcHelper.Init(_plcIp, _plcRack, _plcSlot, _plcCpu);
-
-            Startbutton.Enabled = false;
-            Startbutton.Text = "连接中...";
+            // ---- 进入“连接中” ----
+            _connecting = true;
+            _startCancelled = false;
+            UpdateStartButtons();
             ShowStatus("正在连接 PLC " + _plcIp + " ...");
 
+            // ---- 后台连接（阻塞操作，不能放 UI 线程）----
             bool connected;
             try
             {
-                // 连接是阻塞操作（默认几秒），不能放 UI 线程
                 connected = await Task.Run(() => S7PlcHelper.Connect());
             }
             catch (Exception ex)
             {
                 connected = false;
-                LogHelper.Error(ex, "PLC 连接异常");
+                LogHelper.Error(ex, "PLC 连接异常", LogPlc);
+            }
+            finally
+            {
+                _connecting = false;
             }
 
-            Startbutton.Text = "开始";
+            // 连接期间窗体可能已关闭，后续不再碰界面
+            if (IsDisposed || _shutdown) return;
 
+            // ---- 连接失败：区分“用户取消”和“真的连不上” ----
             if (!connected)
             {
-                Startbutton.Enabled = true;
-                RefreshStatusLabels();
-                LogHelper.Warn("开始生产失败：PLC 连接失败 " + _plcIp, "PLC");
-
-                MessageBox.Show(
-                    "PLC 连接失败，请依次检查：\r\n" +
-                    "1. 网络是否通畅（可先 ping " + _plcIp + "）\r\n" +
-                    "2. IP、机架号、槽号是否与实物一致（当前 " + _plcIp +
-                    " Rack=" + _plcRack + " Slot=" + _plcSlot + "）\r\n" +
-                    "3. PLC 是否允许来自远程对象的 PUT/GET 访问\r\n" +
-                    "详细原因见 Logs 目录下的日志。",
-                    "连接失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                HandleConnectFailure();
                 return;
             }
 
+            // ---- 连接成功但用户中途点了停止：立刻断开，不进入运行态 ----
+            if (_startCancelled)
+            {
+                DisconnectAfterCancel();
+                return;
+            }
+
+            // ---- 进入运行态 ----
+            EnterRunningState();
+        }
+
+        /// <summary>
+        /// 开始前的本地校验：数据库、设备台账、协议类型、PLC 参数。
+        /// 通过时顺便按最新配置重建 S7 参数，保证连的是设置页当前值。
+        /// </summary>
+        private bool CheckStartPreconditions()
+        {
+            if (!_dbReady)
+            {
+                return BlockStart(_settings.DbEnabled
+                    ? "数据库未就绪，无法开始生产。\r\n请到「系统设置 → 通讯设置 → 数据库」用「测试连接」检查后重启程序。"
+                    : "设置页已停用数据库，无法开始生产。");
+            }
+
+            if (_currentDevice == null)
+            {
+                return BlockStart("未找到启用的设备，请先在设备台账中配置。");
+            }
+
+            if ((LinkProtocol)_currentDevice.Protocol != LinkProtocol.S7)
+            {
+                return BlockStart("当前设备通讯协议为 " + ((LinkProtocol)_currentDevice.Protocol).ToText() +
+                                  "，本版本仅实现 S7 连接。");
+            }
+
+            // 连接前重新取一次设置，保证用的是设置页最新保存的参数
+            ApplySettings(LoadSettingsSafe());
+
+            if (!_settings.PlcEnabled)
+            {
+                return BlockStart("设置页已停用 PLC 通讯，无法开始生产。");
+            }
+
+            if (string.IsNullOrWhiteSpace(_plcIp))
+            {
+                return BlockStart("PLC 未配置 IP 地址，请到「系统设置 → 通讯设置」中填写后保存。");
+            }
+
+            S7PlcHelper.Init(_plcIp, _plcRack, _plcSlot, _plcCpu);
+            return true;
+        }
+
+        /// <summary>PLC 连接失败后的收尾：用户取消则静默，真失败则给出排查指引</summary>
+        private void HandleConnectFailure()
+        {
+            UpdateStartButtons();
+            RefreshStatusLabels();
+
+            // 用户主动取消导致的失败，不弹错误框打扰
+            if (_startCancelled)
+            {
+                ShowStatus("已取消连接");
+                LogHelper.Info("连接过程中已取消（连接未建立）", LogPlc);
+                return;
+            }
+
+            LogHelper.Warn("开始生产失败：PLC 连接失败 " + _plcIp, LogPlc);
+
+            MessageBox.Show(
+                "PLC 连接失败，请依次检查：\r\n" +
+                "1. 网络是否通畅（可先 ping " + _plcIp + "）\r\n" +
+                "2. IP、机架号、槽号是否与实物一致（当前 " + _plcIp +
+                " Rack=" + _plcRack + " Slot=" + _plcSlot + "）\r\n" +
+                "3. PLC 是否允许来自远程对象的 PUT/GET 访问\r\n" +
+                "详细原因见 Logs 目录下的日志。",
+                "连接失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+
+        /// <summary>连接成功、但用户在连接期间点了“停止”：断开并回退到停止态</summary>
+        private void DisconnectAfterCancel()
+        {
+            try
+            {
+                S7PlcHelper.Disconnect();
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Error(ex, "取消连接时断开 PLC 失败", LogPlc);
+            }
+
+            UpdateStartButtons();
+            RefreshStatusLabels();
+            ShowStatus("已取消连接");
+            LogHelper.Info("连接过程中已取消，PLC 已断开", LogPlc);
+        }
+
+        /// <summary>进入运行态：补启 TCP（启动时可能端口被占用没起来）、回写设备状态、写启停日志</summary>
+        private void EnterRunningState()
+        {
+            // 启动时 TCP 没起来（端口占用等），这里顺手再试一次
+            if (!_tcpReady) StartTcpServer();
+
             _isRunning = true;
-            ProductionCenter.SyncState(true);   // 让「生产监控」页的状态卡同步成运行中
-            Startbutton.Enabled = false;
-            Stopbutton.Enabled = true;
+            UpdateStartButtons();
 
             UpdateDeviceStatus(DeviceStatus.Running);
             WriteOperateLog("开始生产：连接设备 " + _currentDevice.DeviceName +
                             "（" + _plcIp + "）", true);
 
-            _statusTimer.Start();
             RefreshStatusLabels();
             ShowStatus("已开始生产");
-            LogHelper.Info("开始生产：" + _currentDevice.DeviceName);
+            LogHelper.Info("开始生产：" + _currentDevice.DeviceName + "（" + _plcIp + "）", LogProd);
         }
 
         private void Stopbutton_Click(object sender, EventArgs e)
         {
-            StopProduction("手动停止");
-            Startbutton.Text = "开始";
+            // 连接中点“停止”等于取消本次连接
+            if (_connecting)
+            {
+                _startCancelled = true;
+                ShowStatus("正在取消连接...");
+                return;
+            }
 
+            StopProduction("手动停止");
         }
 
-        /// <summary>停止生产：断开 PLC、停掉定时器、设备状态回写离线</summary>
+        /// <summary>停止生产：断开 PLC → 设备状态回写离线 → 按钮复位 → 提示与日志</summary>
         private void StopProduction(string reason)
         {
-            _statusTimer.Stop();
+            bool wasRunning = _isRunning;
+            _isRunning = false;
 
             try
             {
@@ -545,201 +1474,525 @@ namespace WindowsFormsApp1
             }
             catch (Exception ex)
             {
-                LogHelper.Error(ex, "断开 PLC 失败", "PLC");
+                LogHelper.Error(ex, "断开 PLC 失败", LogPlc);
             }
-
-            bool wasRunning = _isRunning;
-            _isRunning = false;
-            ProductionCenter.SyncState(false);
 
             UpdateDeviceStatus(DeviceStatus.Offline);
 
             if (wasRunning)
                 WriteOperateLog("停止生产：" + reason, true);
 
-            Startbutton.Enabled = true;
-            Stopbutton.Text = "停止";
+            UpdateStartButtons();
             RefreshStatusLabels();
             ShowStatus("已停止：" + reason);
-            LogHelper.Info("停止生产：" + reason);
+
+            if (wasRunning)
+                LogHelper.Info("停止生产：" + reason, LogProd);
         }
 
         #endregion
 
-        #region 状态刷新
+        #region 11. 状态刷新（状态定时器 + 顶部状态栏）
 
+        /// <summary>
+        /// 状态定时器：始终刷新状态栏；仅在“运行中”检测 PLC 掉线，掉线立即停机并提示。
+        /// </summary>
         private void StatusTimer_Tick(object sender, EventArgs e)
         {
-            bool online = S7PlcHelper.IsConnected();
+            if (IsDisposed || _shutdown) return;
 
             RefreshStatusLabels();
 
-            // 运行中掉线：自动停机，避免界面还显示"运行中"却没有任何数据
-            if (_isRunning && !online)
-            {
-                LogHelper.Warn("检测到 PLC 连接断开，自动停止生产", "PLC");
-                StopProduction("PLC 连接断开");
+            if (!_isRunning || S7PlcHelper.IsConnected()) return;
 
-                MessageBox.Show("PLC 连接已断开，已自动停止生产。", "通讯中断",
-                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+            LogHelper.Warn("检测到 PLC 连接断开，自动停止生产", LogPlc);
+            StopProduction("PLC 连接断开");
+
+            MessageBox.Show("PLC 连接已断开，已自动停止生产。", "通讯中断",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+
+        // ---------- 指示档位：决定文字颜色 ----------
+
+        /// <summary>
+        /// 状态档位：Ok=绿（在线可用）、Bad=红（离线异常）、Warn=黄（未配置/连接中）、Off=灰（未启用）。
+        /// 公开出来是为了让首页「通讯助手」等页面复用同一套判定，不必各自写一遍颜色逻辑。
+        /// </summary>
+        public enum StatusLevel
+        {
+            Off,
+            Ok,
+            Warn,
+            Bad
+        }
+
+        private static readonly System.Drawing.Color StatusOk = System.Drawing.Color.FromArgb(0, 150, 60);
+        private static readonly System.Drawing.Color StatusBad = System.Drawing.Color.FromArgb(210, 30, 30);
+        private static readonly System.Drawing.Color StatusWarn = System.Drawing.Color.FromArgb(190, 130, 0);
+        private static readonly System.Drawing.Color StatusOff = System.Drawing.Color.FromArgb(120, 120, 120);
+
+        /// <summary>档位 → 颜色</summary>
+        public static System.Drawing.Color ColorOf(StatusLevel level)
+        {
+            switch (level)
+            {
+                case StatusLevel.Ok: return StatusOk;
+                case StatusLevel.Warn: return StatusWarn;
+                case StatusLevel.Bad: return StatusBad;
+                default: return StatusOff;
             }
         }
 
         /// <summary>
-        /// 刷新顶部状态栏文字：只显示连接信息（IP、端口），不做配色、字号等额外渲染，
-        /// 可跨线程调用。
+        /// 一行协议/设备状态：状态栏与首页「通讯助手」共用同一份数据，避免两处判定写歪。
+        /// </summary>
+        public sealed class ProtocolStatusRow
+        {
+            /// <summary>项目名：运行状态 / 数据库 / 设备 / PLC / TCP / MQTT / 上传 / 焊机 / 扫码枪 / MES</summary>
+            public string Name { get; set; }
+
+            /// <summary>状态栏文字（已含 ● 符号与关键地址），如 “● PLC 192.168.0.10 在线”</summary>
+            public string BarText { get; set; }
+
+            /// <summary>状态短语：运行中 / 在线 / 离线 / 未启用 / 未配置 / 已停止…</summary>
+            public string State { get; set; }
+
+            /// <summary>地址或参数摘要：IP:端口、COM3 115200、数据库文件路径等</summary>
+            public string Address { get; set; }
+
+            /// <summary>档位（决定颜色）</summary>
+            public StatusLevel Level { get; set; }
+
+            /// <summary>悬停与“详情”面板用的完整说明</summary>
+            public string Detail { get; set; }
+        }
+
+        /// <summary>
+        /// 采集当前各协议与设备的状态（只读字段，不碰控件，任意线程可调用）。
+        /// 状态栏 ApplyStatusLabels 与首页通讯助手都消费这一份数据。
+        /// </summary>
+        public IList<ProtocolStatusRow> GetProtocolStatusRows()
+        {
+            return BuildProtocolRows();
+        }
+
+        /// <summary>状态行构建：顺序固定为 运行状态、数据库、设备、PLC、TCP、MQTT、上传、焊机、扫码枪、MES</summary>
+        private List<ProtocolStatusRow> BuildProtocolRows()
+        {
+            RuntimeSettings cfg = _settings ?? Config;
+            List<ProtocolStatusRow> rows = new List<ProtocolStatusRow>(10);
+
+            // 1) 运行状态
+            if (_isRunning)
+            {
+                rows.Add(Row("运行状态", "● 运行中", "运行中", string.Empty, StatusLevel.Ok,
+                    "整机运行中：焊接流程与数据采集正常执行"));
+            }
+            else if (_connecting)
+            {
+                rows.Add(Row("运行状态", "● 连接中…", "连接中", string.Empty, StatusLevel.Warn,
+                    "正在连接设备/PLC，请稍候"));
+            }
+            else if (_shutdown)
+            {
+                rows.Add(Row("运行状态", "● 已停止", "已停止", string.Empty, StatusLevel.Off,
+                    "程序正在退出，通讯资源已释放"));
+            }
+            else
+            {
+                rows.Add(Row("运行状态", "● 已停止", "已停止", string.Empty, StatusLevel.Off,
+                    "整机已停止，点击「开始」按钮启动"));
+            }
+
+            // 2) 数据库
+            if (_dbReady)
+            {
+                rows.Add(Row("数据库", "● 数据库 就绪", "就绪", _dbFileInUse ?? string.Empty, StatusLevel.Ok,
+                    "SQLite 数据库文件：" + (_dbFileInUse ?? string.Empty)));
+            }
+            else
+            {
+                rows.Add(Row("数据库", "● 数据库 未就绪", "未就绪", string.Empty, StatusLevel.Bad,
+                    "数据库不可用：检查 SettingsConfig.json 的「通讯设置.数据库」，并确认 .db 文件未被其他程序独占"));
+            }
+
+            // 3) 设备台账
+            if (_currentDevice == null)
+            {
+                rows.Add(Row("设备", "● 设备 未配置", "未配置", string.Empty, StatusLevel.Warn,
+                    "尚未从设备台账加载到当前设备，请到设置页选择设备"));
+            }
+            else
+            {
+                rows.Add(Row("设备",
+                    string.Format("● {0} {1}:{2}", _currentDevice.DeviceName, _currentDevice.IpAddress, _currentDevice.Port),
+                    "已加载",
+                    string.Format("{0}  {1}:{2}", _currentDevice.DeviceName, _currentDevice.IpAddress, _currentDevice.Port),
+                    StatusLevel.Ok,
+                    string.Format("当前设备：{0}（编号 {1}，协议代码 {2}），地址 {3}:{4}",
+                        _currentDevice.DeviceName, _currentDevice.DeviceCode, _currentDevice.Protocol,
+                        _currentDevice.IpAddress, _currentDevice.Port)));
+            }
+
+            // 4) PLC（S7）
+            if (!cfg.PlcEnabled)
+            {
+                rows.Add(Row("PLC", "○ PLC 停用", "已停用", _plcIp ?? string.Empty, StatusLevel.Off,
+                    "配置里「通讯设置.PLC.启用」为 false"));
+            }
+            else if (string.IsNullOrWhiteSpace(_plcIp))
+            {
+                rows.Add(Row("PLC", "● PLC 未配置", "未配置", string.Empty, StatusLevel.Warn,
+                    "缺少「通讯设置.PLC.IP地址」"));
+            }
+            else
+            {
+                bool plcConnected = S7PlcHelper.IsConnected();
+                rows.Add(Row("PLC",
+                    string.Format("● PLC {0} {1}", _plcIp, plcConnected ? "在线" : "离线"),
+                    plcConnected ? "在线" : "离线",
+                    string.Format("{0}  Rack={1} Slot={2}", _plcIp, _plcRack, _plcSlot),
+                    plcConnected ? StatusLevel.Ok : StatusLevel.Bad,
+                    string.Format("S7 连接：{0}:{1}，机架 {2} / 槽号 {3}，CPU 型号代码 {4}",
+                        _plcIp, cfg.PlcPort, _plcRack, _plcSlot, _plcCpu)));
+            }
+
+            // 5) 上位机 TCP 监听
+            int clients = TcpSocketHelper.GetConnectedClientCount();
+            if (_tcpReady)
+            {
+                rows.Add(Row("TCP",
+                    string.Format("● TCP {0} · {1}客户端", _listenPort, clients),
+                    string.Format("监听中（{0} 客户端）", clients),
+                    string.Format("{0}:{1}", _listenIp, _listenPort),
+                    StatusLevel.Ok,
+                    string.Format("上位机 TCP 服务端已启动，监听 {0}:{1}，当前已连接客户端 {2} 个（心跳 {3} 秒）",
+                        _listenIp, _listenPort, clients, cfg.TcpHeartbeatSec)));
+            }
+            else
+            {
+                rows.Add(Row("TCP",
+                    string.Format("● TCP {0} 未启动", _listenPort),
+                    "未启动",
+                    string.Format("{0}:{1}", _listenIp, _listenPort),
+                    StatusLevel.Bad,
+                    string.Format("上位机 TCP 服务端未启动（{0}:{1}）：端口可能被占用，「通讯设置.上位机TCP」参数可能有误",
+                        _listenIp, _listenPort)));
+            }
+
+            // 6) MQTT
+            if (_mqttConfig == null || !_mqttConfig.Enabled)
+            {
+                rows.Add(Row("MQTT", "○ MQTT 未启用", "未启用", string.Empty, StatusLevel.Off,
+                    "配置里「通讯设置.MQTT.启用」为 false"));
+            }
+            else if (_mqttStopped)
+            {
+                rows.Add(Row("MQTT", "○ MQTT 已断开", "已断开（手动）",
+                    _mqttConfig.Server + ":" + _mqttConfig.Port, StatusLevel.Off,
+                    "已手动断开 MQTT 连接，点「重连 MQTT」可恢复：" + _mqttConfig.Describe()));
+            }
+            else if (MqttOnline)
+            {
+                rows.Add(Row("MQTT", "● MQTT 在线", "在线",
+                    _mqttConfig.Server + ":" + _mqttConfig.Port, StatusLevel.Ok, _mqttConfig.Describe()));
+            }
+            else
+            {
+                rows.Add(Row("MQTT", "● MQTT 离线", "离线",
+                    _mqttConfig.Server + ":" + _mqttConfig.Port, StatusLevel.Bad,
+                    _mqttConfig.Describe() + "（连接失败会按重连间隔自动重试）"));
+            }
+
+            // 7) HTTPS 上传（无长连接，只表示是否启用）
+            if (cfg.UploadEnabled)
+            {
+                rows.Add(Row("上传",
+                    "○ 上传 " + (string.IsNullOrWhiteSpace(cfg.UploadProtocol) ? "HTTP" : cfg.UploadProtocol),
+                    "已启用",
+                    string.IsNullOrWhiteSpace(cfg.UploadUrl) ? "（地址未配置）" : cfg.UploadUrl,
+                    StatusLevel.Off,
+                    string.IsNullOrWhiteSpace(cfg.UploadUrl)
+                        ? "上传已启用，但地址未配置（通讯设置.上传设置.地址）"
+                        : "上传地址：" + cfg.UploadUrl));
+            }
+            else
+            {
+                rows.Add(Row("上传", "○ 上传 关", "未启用", string.Empty, StatusLevel.Off,
+                    "配置里「上传设置.启用」为 false，焊接记录不后台上传"));
+            }
+
+            // 8) 焊机串口（Modbus RTU，驱动尚未接入）
+            if (cfg.WeldEnabled)
+            {
+                rows.Add(Row("焊机", string.Format("○ 焊机 {0} {1}", cfg.WeldComPort, cfg.WeldBaudRate),
+                    "已配置（驱动待接入）",
+                    string.Format("{0} {1},{2},{3},{4}", cfg.WeldComPort, cfg.WeldBaudRate,
+                        cfg.WeldDataBits, cfg.WeldStopBits, cfg.WeldParity),
+                    StatusLevel.Off,
+                    string.Format("焊机通讯：{0}，{1} {2},{3},{4},{5}，站号 {6}，超时 {7}ms，重试 {8} 次（协议驱动尚未接入）",
+                        cfg.WeldConnMode, cfg.WeldComPort, cfg.WeldBaudRate, cfg.WeldDataBits,
+                        cfg.WeldStopBits, cfg.WeldParity, cfg.WeldStation, cfg.WeldTimeoutMs, cfg.WeldRetry)));
+            }
+            else
+            {
+                rows.Add(Row("焊机", "○ 焊机 关", "未启用", string.Empty, StatusLevel.Off,
+                    "配置里「通讯设置.焊机.启用」为 false"));
+            }
+
+            // 9) 扫码枪串口
+            if (cfg.ScannerEnabled)
+            {
+                rows.Add(Row("扫码枪", string.Format("○ 扫码枪 {0} {1}", cfg.ScannerComPort, cfg.ScannerBaudRate),
+                    "已配置（驱动待接入）",
+                    string.Format("{0} {1}", cfg.ScannerComPort, cfg.ScannerBaudRate),
+                    StatusLevel.Off,
+                    string.Format("扫码枪：{0} {1},{2},{3},{4}，结束符 {5}，超时 {6}ms（驱动尚未接入）",
+                        cfg.ScannerComPort, cfg.ScannerBaudRate, cfg.ScannerDataBits,
+                        cfg.ScannerStopBits, cfg.ScannerParity, cfg.ScannerTerminator, cfg.ScannerTimeoutMs)));
+            }
+            else
+            {
+                rows.Add(Row("扫码枪", "○ 扫码枪 关", "未启用", string.Empty, StatusLevel.Off,
+                    "配置里「通讯设置.扫码枪.启用」为 false"));
+            }
+
+            // 10) 上位系统 MES（Modbus TCP 从站，驱动尚未接入）
+            if (cfg.MesEnabled)
+            {
+                rows.Add(Row("MES", string.Format("○ MES {0}:{1}", cfg.MesIp, cfg.MesPort),
+                    "已配置（驱动待接入）",
+                    string.Format("{0}:{1}", cfg.MesIp, cfg.MesPort),
+                    StatusLevel.Off,
+                    string.Format("MES：{0}:{1}，从站号 {2}，轮询 {3}ms，心跳 {4}s（驱动尚未接入）",
+                        cfg.MesIp, cfg.MesPort, cfg.MesSlaveId, cfg.MesPollMs, cfg.MesHeartbeatSec)));
+            }
+            else
+            {
+                rows.Add(Row("MES", "○ MES 关", "未启用", string.Empty, StatusLevel.Off,
+                    "配置里「通讯设置.上位系统MES.启用」为 false"));
+            }
+
+            return rows;
+        }
+
+        /// <summary>构造一行状态的小工具，省得每处都写 6 个赋值</summary>
+        private static ProtocolStatusRow Row(string name, string barText, string state, string address,
+            StatusLevel level, string detail)
+        {
+            return new ProtocolStatusRow
+            {
+                Name = name,
+                BarText = barText,
+                State = state,
+                Address = address,
+                Level = level,
+                Detail = detail
+            };
+        }
+
+        /// <summary>
+        /// 统一设置一个状态标签：文字 + 颜色 + 悬停提示。
+        /// 标签为 null 时直接忽略，避免设计器还没生成控件时报空引用。
+        /// </summary>
+        private static void SetStatus(ToolStripLabel item, string text, StatusLevel level, string tip)
+        {
+            if (item == null) return;
+
+            item.Text = text;
+            item.ForeColor = ColorOf(level);
+            if (!string.IsNullOrEmpty(tip)) item.ToolTipText = tip;
+        }
+
+        /// <summary>
+        /// 刷新顶部 toolStrip1：运行状态 + 各通讯协议连接状态 + 连接设备状态。
+        /// 由状态定时器按配置间隔调用；协议连上/断开、设置保存后也会主动调用。可跨线程调用。
+        ///
+        /// 标签对应关系：1 运行状态 / 2 数据库 / 3 设备 / 4 PLC / 5 TCP / 6 MQTT
+        ///               7 上传 / 8 焊机 / 9 扫码枪 / 10 MES / 11 本次刷新时间
         /// </summary>
         private void RefreshStatusLabels()
         {
-            if (IsDisposed || toolStrip1 == null) return;
+            if (IsDisposed || Disposing || !IsHandleCreated || toolStrip1 == null) return;
 
-            if (InvokeRequired)
+            RunOnUi(ApplyStatusLabels);
+        }
+
+        /// <summary>状态栏实际赋值（只允许在 UI 线程执行，由 RefreshStatusLabels 保证）</summary>
+        private void ApplyStatusLabels()
+        {
+            if (toolStrip1 == null || toolStrip1.IsDisposed) return;
+
+            RuntimeSettings cfg = _settings ?? Config;
+
+            // 状态文字统一由 BuildProtocolRows 生成，保证状态栏与首页通讯助手永远一致
+            List<ProtocolStatusRow> rows = BuildProtocolRows();
+
+            ToolStripLabel[] labels =
             {
-                BeginInvoke(new Action(RefreshStatusLabels));
-                return;
+                toolStripLabel1, toolStripLabel2, toolStripLabel3, toolStripLabel4, toolStripLabel5,
+                toolStripLabel6, toolStripLabel7, toolStripLabel8, toolStripLabel9, toolStripLabel10
+            };
+
+            for (int i = 0; i < labels.Length && i < rows.Count; i++)
+            {
+                SetStatus(labels[i], rows[i].BarText, rows[i].Level, rows[i].Detail);
             }
 
-            // 数据库
-            toolStripLabel1.Text = _dbReady ? "数据库：就绪" : "数据库：未就绪";
+            // 本次刷新时间，一眼看出状态定时器还在跑
+            SetStatus(toolStripLabel11, DateTime.Now.ToString("HH:mm:ss"), StatusLevel.Off,
+                "状态定时器每 " + cfg.StatusRefreshMs + " 毫秒刷新一次");
 
-            // 设备：名称 + 台账里的 IP:端口
-            toolStripLabel2.Text = _currentDevice == null
-                ? "设备：未配置"
-                : string.Format("设备：{0}  {1}:{2}",
-                    _currentDevice.DeviceName, _currentDevice.IpAddress, _currentDevice.Port);
+            // 文字长度会变，通知工具条重新排版，避免标签互相压住
+            toolStrip1.PerformLayout();
+        }
 
-            // PLC：IP（S7 走机架/槽号，没有端口）
-            toolStripLabel3.Text = "PLC：" + (string.IsNullOrEmpty(_plcIp) ? "未配置" : _plcIp);
+        #endregion
 
-            // TCP 监听：IP:端口
-            toolStripLabel4.Text = string.Format("TCP：{0}:{1}", _listenIp, _listenPort);
+        #region 12. 设置保存后的热更新
 
-            // 两个通讯口的在线情况
-            toolStripLabel5.Text = string.Format("PLC {0} ｜ 客户端 {1}",
-                S7PlcHelper.IsConnected() ? "在线" : "离线",
-                TcpSocketHelper.GetConnectedClientCount());
+        /// <summary>连接参数快照：用于比对“保存前后是否变了”，变了才重建连接</summary>
+        private struct PlcEndpoint
+        {
+            public string Ip;
+            public int Rack;
+            public int Slot;
 
-            // 其余标签不使用，留空避免出现设计器占位文字
-            toolStripLabel6.Text = string.Empty;
-            toolStripLabel7.Text = string.Empty;
-            toolStripLabel8.Text = string.Empty;
+            public bool Same(PlcEndpoint other)
+            {
+                return string.Equals(Ip, other.Ip, StringComparison.OrdinalIgnoreCase)
+                       && Rack == other.Rack
+                       && Slot == other.Slot;
+            }
+
+            public override string ToString()
+            {
+                return string.Format("{0} Rack={1} Slot={2}", Ip, Rack, Slot);
+            }
+        }
+
+        /// <summary>TCP 监听参数快照</summary>
+        private struct ListenEndpoint
+        {
+            public string Ip;
+            public int Port;
+
+            public bool Same(ListenEndpoint other)
+            {
+                return string.Equals(Ip, other.Ip, StringComparison.OrdinalIgnoreCase)
+                       && Port == other.Port;
+            }
+
+            public override string ToString()
+            {
+                return Ip + ":" + Port;
+            }
         }
 
         /// <summary>
-        /// 设置页保存后自动刷新：重新读配置、比对差异，能热更新的立即生效，
-        /// 必须重连才生效的给出提示（运行中不硬断，避免打断生产）。
+        /// 设置页保存后的热更新：重新读配置，逐项比对差异。
+        /// 能热更的立即生效（HTTPS 超时、TCP 监听、MQTT 重连、PLC 参数重建）；
+        /// 必须重启或重新开始生产才生效的只提示，不打断正在进行的生产。
         /// </summary>
         private void OnSettingsSaved(object sender, EventArgs e)
         {
-            if (IsDisposed || !IsHandleCreated) return;
+            if (_shutdown || IsDisposed || !IsHandleCreated) return;
 
-            if (InvokeRequired)
-            {
-                BeginInvoke(new Action<object, EventArgs>(OnSettingsSaved), sender, e);
-                return;
-            }
+            RunOnUi(ApplySavedSettings);
+        }
 
+        /// <summary>热更新的实际逻辑（UI 线程执行）</summary>
+        private void ApplySavedSettings()
+        {
             try
             {
-                string oldPlc = _plcIp + "|" + _plcRack + "|" + _plcSlot;
-                string oldListen = _listenIp + "|" + _listenPort;
+                // 先记旧值，读完新配置后逐项比对
+                PlcEndpoint oldPlc = new PlcEndpoint { Ip = _plcIp, Rack = _plcRack, Slot = _plcSlot };
+                ListenEndpoint oldListen = new ListenEndpoint { Ip = _listenIp, Port = _listenPort };
+                string oldDb = _dbReady ? _dbFileInUse : "停用";
 
-                RuntimeSettings fresh = RuntimeSettings.Load();
+                RuntimeSettings fresh = LoadSettingsSafe();
                 ApplySettings(fresh);
 
-                string newPlc = _plcIp + "|" + _plcRack + "|" + _plcSlot;
-                string newListen = _listenIp + "|" + _listenPort;
+                PlcEndpoint newPlc = new PlcEndpoint { Ip = _plcIp, Rack = _plcRack, Slot = _plcSlot };
+                ListenEndpoint newListen = new ListenEndpoint { Ip = _listenIp, Port = _listenPort };
+                string newDb = fresh.DbEnabled ? fresh.ResolveDbFile() : "停用";
+
+                List<string> notes = new List<string>();
 
                 // 1) PLC 连接参数：未运行时立即按新参数重建，运行中只提示
-                if (oldPlc != newPlc)
+                if (!oldPlc.Same(newPlc))
                 {
                     if (_isRunning)
                     {
-                        LogHelper.Warn("PLC 连接参数已修改（" + newPlc.Replace("|", " Rack=") +
-                            "），需停止后重新开始生产才会生效", "PLC");
-                        ShowStatus("PLC 参数已更新，停止并重新开始生产后生效");
+                        LogHelper.Warn("PLC 连接参数已修改（" + newPlc +
+                                       "），需停止后重新开始生产才会生效", LogPlc);
+                        notes.Add("PLC 参数需重新开始生产后生效");
                     }
                     else
                     {
                         S7PlcHelper.Init(_plcIp, _plcRack, _plcSlot, _plcCpu);
-                        LogHelper.Info("PLC 参数已按新设置重建：" + newPlc.Replace("|", " Rack="), "PLC");
-                        ShowStatus("PLC 参数已更新");
+                        LogHelper.Info("PLC 参数已按新设置重建：" + newPlc, LogPlc);
+                        notes.Add("PLC 参数已更新");
                     }
                 }
 
-                // 2) TCP 监听参数：变了就重启监听，客户端会断开重连
-                if (oldListen != newListen)
+                // 2) TCP 监听参数：变了就按新参数重启监听（已连接客户端会断开重连）
+                if (!oldListen.Same(newListen))
                 {
-                    RestartTcpServer();
-                    ShowStatus("TCP 监听已切换到 " + _listenIp + ":" + _listenPort);
+                    StartTcpServer();
+                    notes.Add(_tcpReady
+                        ? "TCP 监听已切换到 " + newListen
+                        : "TCP 监听启动失败，请检查端口是否被占用");
                 }
 
                 // 3) HTTPS 超时：随时可改
                 HttpsHelper.SetTimeout(fresh.UploadTimeoutSec);
 
                 // 4) 数据库：连接在启动时建立，运行期不热切换，改了只提示重启
-                string oldDb = _dbReady ? _dbFileInUse : "停用";
-                string newDb = fresh.DbEnabled ? fresh.ResolveDbFile() : "停用";
                 if (!string.Equals(oldDb, newDb, StringComparison.OrdinalIgnoreCase))
                 {
-                    LogHelper.Warn("数据库设置已修改（" + newDb + "），需重启程序后生效", "Database");
-                    ShowStatus("数据库设置已修改，重启程序后生效");
+                    LogHelper.Warn("数据库设置已修改（" + newDb + "），需重启程序后生效", LogDb);
+                    notes.Add("数据库设置需重启程序后生效");
                 }
 
-                // 5) 参数合法性检查，只记日志不阻断（设置页已经保存成功）
+                // 5) MQTT：参数（地址 / 端口 / 客户端ID / 订阅主题等）变了才重连
+                MqttConfig freshMqtt = MqttConfig.Load();
+                if (BuildMqttSignature(freshMqtt) != _mqttSignature)
+                {
+                    InitMqtt(freshMqtt);
+                    notes.Add(freshMqtt.Enabled ? "MQTT 已按新参数重连" : "MQTT 已停用");
+                }
+
+                // 6) 参数合法性检查：只记日志不阻断（设置页已经保存成功）
                 string error = fresh.Validate();
                 if (!string.IsNullOrEmpty(error))
                 {
-                    LogHelper.Warn("保存后的设置存在待修正项：" + error, "Settings");
-                    ShowStatus("设置已保存，但有参数需要检查：" + error);
-                }
-                else
-                {
-                    ShowStatus("设置已更新");
+                    LogHelper.Warn("保存后的设置存在待修正项：" + error, LogSettings);
+                    notes.Add("有参数需要检查：" + error);
                 }
 
-                LogHelper.Info("配置已刷新：" + fresh.Describe(), "Settings");
+                ShowStatus(notes.Count == 0 ? "设置已更新" : string.Join("；", notes));
+                LogHelper.Info("配置已刷新：" + fresh.Describe(), LogSettings);
                 RefreshStatusLabels();
             }
             catch (Exception ex)
             {
-                LogHelper.Error(ex, "刷新设置失败", "Settings");
+                LogHelper.Error(ex, "刷新设置失败", LogSettings);
             }
         }
 
-        /// <summary>按当前 _listenIp/_listenPort 重启 TCP 监听。</summary>
-        private void RestartTcpServer()
-        {
-            try
-            {
-                TcpSocketHelper.StopServer();
-                LogHelper.Info("TCP 监听已停止，准备按新参数重启", "Communication");
-            }
-            catch (Exception ex)
-            {
-                LogHelper.Error(ex, "停止 TCP 监听失败", "Communication");
-            }
-
-            InitTcpServer();
-        }
-
-        /// <summary>状态提示写到窗体标题，避免和状态栏的实时信息抢位置</summary>
+        /// <summary>状态提示写到窗体标题，避免和状态栏的实时信息抢位置。可跨线程调用。</summary>
         private void ShowStatus(string message)
         {
-            if (IsDisposed) return;
+            if (IsDisposed || Disposing || !IsHandleCreated) return;
 
-            if (InvokeRequired)
-            {
-                BeginInvoke(new Action<string>(ShowStatus), message);
-                return;
-            }
-
-            Text = "焊接机上位机系统 V1.0 - " + message;
+            RunOnUi(() => Text = _appTitle + " - " + message);
         }
 
         #endregion
 
-        #region 数据库回写
+        #region 13. 数据库回写
 
         /// <summary>设备状态回写（只改 status 一列，不动别的字段）</summary>
         private void UpdateDeviceStatus(DeviceStatus status)
@@ -752,11 +2005,11 @@ namespace WindowsFormsApp1
                     d => d.Id == _currentDevice.Id, d => d.Status, (int)status);
 
                 if (rows == 0)
-                    LogHelper.Warn("设备状态回写未命中，设备 Id=" + _currentDevice.Id,"Database");
+                    LogHelper.Warn("设备状态回写未命中，设备 Id=" + _currentDevice.Id, LogDb);
             }
             catch (Exception ex)
             {
-                LogHelper.Error(ex, "设备状态回写失败","Database");
+                LogHelper.Error(ex, "设备状态回写失败", LogDb);
             }
         }
 
@@ -769,7 +2022,7 @@ namespace WindowsFormsApp1
             {
                 FreeSQLHelper.Insert(new OperateLog
                 {
-                    UserName = "system",
+                    UserName = SystemUser,
                     Module = "生产监控",
                     Action = "启停",
                     Content = content,
@@ -780,41 +2033,67 @@ namespace WindowsFormsApp1
             }
             catch (Exception ex)
             {
-                LogHelper.Error(ex, "写操作日志失败", "Database");
+                LogHelper.Error(ex, "写操作日志失败", LogDb);
             }
         }
 
         #endregion
 
-        #region 退出清理
+        #region 14. 退出清理
 
-        /// <summary>释放通讯资源：定时器 → PLC → 设备状态 → TCP → HttpClient</summary>
+        /// <summary>
+        /// 释放通讯资源，顺序：定时器 → PLC → 设备状态 → MQTT → TCP 回调 / 监听 → HttpClient。
+        /// 只执行一次，中途失败也记日志并继续向下清理。
+        /// </summary>
         private void ShutdownProtocols()
         {
+            if (_shutdown) return;
+            _shutdown = true;
+
             try
             {
                 _statusTimer.Stop();
-                _statusTimer.Dispose();
 
-                if (S7PlcHelper.IsConnected())
-                    S7PlcHelper.Disconnect();
+                try
+                {
+                    if (S7PlcHelper.IsConnected())
+                    {
+                        S7PlcHelper.Disconnect();
+                        LogHelper.Info("PLC 已断开", LogPlc);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    LogHelper.Error(ex, "退出时断开 PLC 失败", LogPlc);
+                }
 
                 UpdateDeviceStatus(DeviceStatus.Offline);
 
+                DisposeMqtt();
+
+                // 先摘回调再停服务，避免 StopServer 触发的断开事件又写一条日志
+                TcpSocketHelper.OnClientConnected = null;
+                TcpSocketHelper.OnServerReceiveMessage = null;
+                TcpSocketHelper.OnClientDisconnected = null;
+                _tcpCallbacksBound = false;
+
                 TcpSocketHelper.StopServer();
+                _tcpReady = false;
+                LogHelper.Info("TCP 监听已停止", LogTcp);
+
                 HttpsHelper.DisposeClient();
 
-                LogHelper.Info("程序退出，通讯资源已释放", "Communication");
+                LogHelper.Info("程序退出，通讯资源已释放", LogComm);
             }
             catch (Exception ex)
             {
-                LogHelper.Error(ex, "退出清理失败", "Communication");
+                LogHelper.Error(ex, "退出清理失败", LogComm);
             }
         }
 
         #endregion
 
-        #region 页面导航
+        #region 15. 顶部导航按钮
 
         private void HomePagebutton_Click(object sender, EventArgs e)
         {
@@ -840,7 +2119,7 @@ namespace WindowsFormsApp1
         {
             SettingPageUC page = SettingPage;
 
-            // 每次进入设置页前按文件重新读一次，防止外部改过 json
+            // 每次进入设置页前按文件重新读一次，防止外部改过 json 造成界面与文件不一致
             if (page != null && !page.IsDisposed)
                 page.RefreshFromFile();
 
@@ -857,7 +2136,7 @@ namespace WindowsFormsApp1
             ShowPage(UserPage);
         }
 
-        /// <summary>进入资料中心（项目简介 + File 目录文档/图片查看）。</summary>
+        /// <summary>进入资料中心（项目简介 + File 目录文档 / 图片查看）</summary>
         private void IntroductionPagebutton_Click(object sender, EventArgs e)
         {
             ShowPage(IntroductionPage);
@@ -865,16 +2144,150 @@ namespace WindowsFormsApp1
 
         #endregion
 
-        #region 辅助
+        #region 17. 供页面调用的控制接口（首页“通讯助手”等）
 
-        private static string SafeRemoteEndPoint(System.Net.Sockets.TcpClient client)
+        /*
+         * 页面不直接依赖私有字段，也不自己复制一套状态判定：
+         *   · 状态查询走 GetProtocolStatusRows()，与顶部状态栏同源；
+         *   · 生产启停走 RequestStartProduction / RequestStopProduction，等价于点顶部按钮；
+         *   · 协议启停走 RestartTcpListening / StopTcpListening / ReconnectMqtt / DisconnectMqtt。
+         * 所有方法内部都做了状态保护，重复调用不会产生第二个监听或第二条连接。
+         */
+
+        /// <summary>TCP 监听当前是否在运行</summary>
+        public bool TcpListening { get { return _tcpReady; } }
+
+        /// <summary>MQTT 是否被手动断开</summary>
+        public bool MqttStopped { get { return _mqttStopped; } }
+
+        /// <summary>等价于点击顶部「开始」：内部已做重入保护，运行中/连接中调用会被忽略</summary>
+        public void RequestStartProduction()
         {
-            try { return client.Client.RemoteEndPoint.ToString(); }
-            catch { return "unknown"; }
+            Startbutton_Click(this, EventArgs.Empty);
+        }
+
+        /// <summary>等价于点击顶部「停止」：连接中则取消连接，运行中则停止生产</summary>
+        public void RequestStopProduction()
+        {
+            Stopbutton_Click(this, EventArgs.Empty);
+        }
+
+        /// <summary>重启 TCP 监听（先停后起），返回最终是否监听成功</summary>
+        public bool RestartTcpListening()
+        {
+            if (_shutdown) return false;
+
+            StartTcpServer();
+            RefreshStatusLabels();
+            return _tcpReady;
+        }
+
+        /// <summary>停止 TCP 监听（屏蔽上位机接入），不影响 MQTT / PLC</summary>
+        public bool StopTcpListening()
+        {
+            if (_shutdown) return false;
+
+            try
+            {
+                TcpSocketHelper.StopServer();
+                LogHelper.Warn("已手动停止 TCP 监听（客户端将全部断开）", LogTcp);
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Error(ex, "手动停止 TCP 监听失败", LogTcp);
+            }
+
+            _tcpReady = false;
+            RefreshStatusLabels();
+            return true;
+        }
+
+        /// <summary>按配置重新连接 MQTT（清掉签名强制重建连接）</summary>
+        public void ReconnectMqtt()
+        {
+            if (_shutdown) return;
+
+            _mqttStopped = false;
+            _mqttSignature = string.Empty;   // 清签名 → InitMqtt 一定重建连接
+            InitMqtt(MqttConfig.Load());
+            RefreshStatusLabels();
+        }
+
+        /// <summary>手动断开 MQTT（配置仍为启用，状态显示“已断开”，可随时重连）</summary>
+        public void DisconnectMqtt()
+        {
+            if (_shutdown) return;
+
+            _mqttStopped = true;
+            DisposeMqtt();
+            LogHelper.Warn("已手动断开 MQTT 连接", LogMqtt);
+            RefreshStatusLabels();
         }
 
         #endregion
+        #region 16. 通用工具
 
-       
+        /// <summary>
+        /// 把一段操作切回 UI 线程执行：已在 UI 线程则直接执行，否则 BeginInvoke。
+        /// 窗体销毁中或句柄未创建时静默忽略，避免退出阶段抛 InvalidOperationException。
+        /// </summary>
+        private void RunOnUi(Action action)
+        {
+            if (action == null || IsDisposed || Disposing || !IsHandleCreated) return;
+
+            if (!InvokeRequired)
+            {
+                action();
+                return;
+            }
+
+            try
+            {
+                BeginInvoke(action);
+            }
+            catch (InvalidOperationException)
+            {
+                // 窗体正在销毁，忽略即可
+            }
+        }
+
+        /// <summary>开始前的拦截提示：弹一个警告框并返回 false，便于写 return BlockStart(...)</summary>
+        private static bool BlockStart(string message)
+        {
+            MessageBox.Show(message, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+
+        /// <summary>配置里分类名为空时用兜底名，避免所有日志挤进根目录</summary>
+        private static string Pick(string value, string fallback)
+        {
+            return string.IsNullOrWhiteSpace(value) ? fallback : value.Trim();
+        }
+
+        /// <summary>取 TCP 客户端地址，取不到时返回占位文字，避免回调线程抛异常</summary>
+        private static string DescribeTcpClient(TcpClient client)
+        {
+            try
+            {
+                return client != null && client.Client != null && client.Client.RemoteEndPoint != null
+                    ? client.Client.RemoteEndPoint.ToString()
+                    : "未知客户端";
+            }
+            catch
+            {
+                return "未知客户端";
+            }
+        }
+
+        /// <summary>日志里截断超长报文，避免一条报文把日志刷爆</summary>
+        private static string Shorten(string text, int maxLength)
+        {
+            if (string.IsNullOrEmpty(text)) return string.Empty;
+            if (maxLength <= 0 || text.Length <= maxLength) return text;
+
+            return text.Substring(0, maxLength) + "...（共 " + text.Length + " 字符）";
+        }
+
+        #endregion
     }
 }
