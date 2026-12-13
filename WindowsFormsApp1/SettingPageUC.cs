@@ -137,10 +137,6 @@ namespace WindowsFormsApp1
                 SetControlsEditable(_created[i] as Control, editing);
             }
         }
-<<<<<<<<< Temporary merge branch 1
-
-=========
->>>>>>>>> Temporary merge branch 2
         /// <summary>递归设置页面内所有输入控件的可用状态；只作用于输入控件，标签保持原样。</summary>
         private static void SetControlsEditable(Control root, bool editing)
         {
@@ -269,10 +265,7 @@ namespace WindowsFormsApp1
                 DataGridView inner = FindEditingGrid(child);
                 if (inner != null) return inner;
             }
-<<<<<<<<< Temporary merge branch 1
 
-=========
->>>>>>>>> Temporary merge branch 2
             return null;
         }
 
