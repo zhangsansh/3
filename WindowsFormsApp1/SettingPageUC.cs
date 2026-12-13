@@ -137,6 +137,10 @@ namespace WindowsFormsApp1
                 SetControlsEditable(_created[i] as Control, editing);
             }
         }
+<<<<<<<<< Temporary merge branch 1
+
+=========
+>>>>>>>>> Temporary merge branch 2
         /// <summary>递归设置页面内所有输入控件的可用状态；只作用于输入控件，标签保持原样。</summary>
         private static void SetControlsEditable(Control root, bool editing)
         {
@@ -150,14 +154,9 @@ namespace WindowsFormsApp1
                     // 表格用只读解锁，保持可滚动、可查看，只是不能改单元格
                     grid.ReadOnly = !editing;
                 }
-                else if (child is Button)
-                {
-                    // 「测试连接」这类纯读操作按钮用 Tag 标记，只读状态也允许点击
-                    child.Enabled = editing || object.Equals(child.Tag, "AlwaysEnabled");
-                }
                 else if (child is TextBox || child is ComboBox || child is NumericUpDown ||
                          child is CheckBox || child is RadioButton ||
-                         child is ListBox || child is DateTimePicker)
+                         child is ListBox || child is DateTimePicker || child is Button)
                 {
                     child.Enabled = editing;
                 }
@@ -270,6 +269,10 @@ namespace WindowsFormsApp1
                 DataGridView inner = FindEditingGrid(child);
                 if (inner != null) return inner;
             }
+<<<<<<<<< Temporary merge branch 1
+
+=========
+>>>>>>>>> Temporary merge branch 2
             return null;
         }
 
