@@ -417,6 +417,12 @@ namespace WindowsFormsApp1
         {
             InitializeComponent();
 
+            // 窗体外观：可按边框拖拽改变大小、可最大化 / 最小化（设计器里没显式设置，这里写死更直观）
+            ApplyWindowChrome();
+
+            // 拖动边框、最大化、还原都会走这里，重新摆放页头按钮和页面承载区
+            Resize += MainForm_Resize;
+
             // 运行期按钮状态统一由 UpdateStartButtons 管理，这里先摆到“停止”态
             _isRunning = false;
             UpdateStartButtons();
@@ -466,42 +472,154 @@ namespace WindowsFormsApp1
             InitProtocols();
             ShowPage(HomePage);
 
-            // 窗口尺寸与页面承载区对齐（不同 DPI/字体缩放下 panel1 会被自动缩放，窗口小了会裁掉页面）
-            FitClientToPageArea();
+            // 窗口尺寸收敛到屏幕内，并按当前大小排一次版（拖拽边框后会再次触发排版）
+            FitToWorkingArea();
 
             // 状态栏持续刷新（客户端上下线、MQTT 状态都靠它显示），运行中掉线也靠它发现
             _statusTimer.Start();
         }
 
+        #region 窗体外观与自适应布局
+
+        // 页头按钮区的排版常量（数值沿用设计器；运行期再乘 UI 缩放系数）
+        private const int HeaderLeft = 20;          // 第一个按钮距左边
+        private const int HeaderTop = 78;           // 页头按钮的 Y
+        private const int HeaderHeight = 114;       // 页头按钮高度
+        private const int HeaderGap = 12;           // 按钮之间的间距
+        private const int CtrlButtonWidth = 120;    // 开始 / 暂停 / 停止 的固定宽度
+        private const int NavButtonMinWidth = 78;   // 导航按钮允许压缩到的最小宽度
+        private const int PageMargin = 18;          // panel1 距窗体左右边距
+        private const int PageBottomMargin = 12;    // panel1 距窗体底部边距
+        private const int PageTopGap = 20;          // 页头按钮与 panel1 之间的空隙
+
         /// <summary>
-        /// 让窗口刚好容纳页面承载区 panel1。
-        ///
-        /// 背景：panel1 在设计器里是固定坐标 + 固定尺寸（没有 Dock），
-        /// WinForms 会按 AutoScaleDimensions 对它做自动缩放，所以设计器里写的 1700×1250
-        /// 到运行期可能变成别的尺寸；如果这时窗口客户区比它小，页面底部或右侧就会被裁掉。
-        /// 这里直接读 panel1 实际的 Right/Bottom，把客户区撑到够用，并把最小尺寸锁在同一水平。
+        /// 界面缩放系数：设计器的坐标是 96 DPI 逻辑像素，高 DPI / 大字体下控件会被整体放大。
+        /// 这里用 toolStrip1 的实际高度反推（设计高度 38），保证手工排版与设计器缩放一致。
         /// </summary>
-        private void FitClientToPageArea()
+        private float UiScale
         {
-            if (panel1 == null || panel1.IsDisposed) return;
-
-            const int margin = 12;   // 与设计器的右边距 / 下边距保持一致
-
-            int needClientWidth = panel1.Right + margin;
-            int needClientHeight = panel1.Bottom + margin;
-
-            // 边框 + 标题栏占的差值，换算成窗体整体尺寸
-            System.Drawing.Size borderSize = new System.Drawing.Size(Width - ClientSize.Width, Height - ClientSize.Height);
-
-            MinimumSize = new System.Drawing.Size(needClientWidth + borderSize.Width, needClientHeight + borderSize.Height);
-
-            if (ClientSize.Width < needClientWidth || ClientSize.Height < needClientHeight)
+            get
             {
-                ClientSize = new System.Drawing.Size(
-                    Math.Max(ClientSize.Width, needClientWidth),
-                    Math.Max(ClientSize.Height, needClientHeight));
+                if (toolStrip1 == null || toolStrip1.Height <= 0) return 1f;
+
+                float scale = toolStrip1.Height / 38f;
+                return scale <= 0f ? 1f : scale;
             }
         }
+
+        /// <summary>把设计像素换算成当前缩放下的实际像素</summary>
+        private int Ui(int designPixels)
+        {
+            return (int)Math.Round(designPixels * UiScale);
+        }
+
+        /// <summary>
+        /// 窗体外观：允许鼠标拖拽边框改变大小（Sizable + 最大化/最小化按钮），
+        /// 并把最小尺寸从“设计尺寸”放开到一个正常桌面能放下的值。
+        /// </summary>
+        private void ApplyWindowChrome()
+        {
+            FormBorderStyle = FormBorderStyle.Sizable;
+            MaximizeBox = true;
+            MinimizeBox = true;
+
+            // 设计器里 panel1 是 2100×1200 的固定尺寸，原来把 MinimumSize 锁到了这个尺寸，
+            // 结果窗口比 1080p 屏幕还大、也拖不小。现在按“页头 11 个按钮排成一行刚好放下”
+            // 来算最小宽度：8 个导航按钮（按最小宽度）+ 3 个控制按钮 + 所有间距。
+            int minWidth = HeaderLeft * 2
+                           + 8 * NavButtonMinWidth
+                           + 10 * HeaderGap
+                           + 3 * CtrlButtonWidth;   // 100% 缩放下约 1144
+            MinimumSize = new System.Drawing.Size(Ui(minWidth) + 16, Ui(700));
+        }
+
+        /// <summary>窗口尺寸变化时重新排版（拖拽边框、最大化、还原都会触发）</summary>
+        private void MainForm_Resize(object sender, EventArgs e)
+        {
+            LayoutResponsive();
+        }
+
+        /// <summary>
+        /// 按当前客户区大小摆放「页头按钮 + 页面承载区 panel1」。
+        /// 导航按钮的宽度按剩余空间均分（屏幕窄时自动变窄），
+        /// 开始 / 暂停 / 停止 固定宽度贴右边，panel1 铺满下方剩余区域。
+        /// </summary>
+        private void LayoutResponsive()
+        {
+            if (panel1 == null || panel1.IsDisposed) return;
+            if (WindowState == FormWindowState.Minimized) return;
+
+            int clientW = ClientSize.Width;
+            int clientH = ClientSize.Height;
+
+            Button[] navButtons =
+            {
+                HomePagebutton, DataPagebutton, MonitoringPagebutton, Operationbutton,
+                SettingPagebutton, Alarmbutton, UserPagebutton, IntroductionPagebutton
+            };
+            Button[] ctrlButtons = { Startbutton, Pausebutton, Stopbutton };
+
+            int left = Ui(HeaderLeft);
+            int top = Ui(HeaderTop);
+            int height = Ui(HeaderHeight);
+            int gap = Ui(HeaderGap);
+            int ctrlWidth = Ui(CtrlButtonWidth);
+            int navMinWidth = Ui(NavButtonMinWidth);
+
+            // 1) 导航按钮：左右边距固定，中间区域均分
+            int ctrlBlockWidth = ctrlButtons.Length * ctrlWidth + (ctrlButtons.Length - 1) * gap;
+            int navWidth = (clientW - left * 2 - ctrlBlockWidth - gap * 2
+                            - gap * (navButtons.Length - 1)) / navButtons.Length;
+            if (navWidth < navMinWidth) navWidth = navMinWidth;
+
+            int x = left;
+            foreach (Button btn in navButtons)
+            {
+                if (btn == null) continue;
+                btn.Location = new System.Drawing.Point(x, top);
+                btn.Size = new System.Drawing.Size(navWidth, height);
+                x += navWidth + gap;
+            }
+
+            // 2) 开始 / 暂停 / 停止：贴右边，空间实在不够时紧跟在导航按钮后面（不重叠）
+            int ctrlX = Math.Max(x + gap, clientW - left - ctrlBlockWidth);
+            foreach (Button btn in ctrlButtons)
+            {
+                if (btn == null) continue;
+                btn.Location = new System.Drawing.Point(ctrlX, top);
+                btn.Size = new System.Drawing.Size(ctrlWidth, height);
+                ctrlX += ctrlWidth + gap;
+            }
+
+            // 3) 页面承载区：下方铺满，页面（Dock=Fill）跟着一起缩放
+            int pageTop = top + height + Ui(PageTopGap);
+            int pageMargin = Ui(PageMargin);
+            panel1.AutoSize = false;          // 关闭 AutoSize，否则会把窗口顶回去
+            panel1.Location = new System.Drawing.Point(pageMargin, pageTop);
+            panel1.Size = new System.Drawing.Size(
+                Math.Max(320, clientW - pageMargin * 2),
+                Math.Max(200, clientH - pageTop - Ui(PageBottomMargin)));
+        }
+
+        /// <summary>
+        /// 初始尺寸收敛到当前屏幕的可用区域：设计尺寸 2136×1460 会超出 1080p 屏，
+        /// 超出部分下拉也看不到，这里先缩到屏幕内，再按缩放后的尺寸排版一次。
+        /// </summary>
+        private void FitToWorkingArea()
+        {
+            System.Drawing.Rectangle wa = Screen.FromControl(this).WorkingArea;
+
+            int w = Math.Min(Width, wa.Width);
+            int h = Math.Min(Height, wa.Height);
+            if (w != Width || h != Height)
+            {
+                Size = new System.Drawing.Size(w, h);
+            }
+
+            LayoutResponsive();
+        }
+
+        #endregion
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
