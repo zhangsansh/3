@@ -56,6 +56,9 @@ namespace Helper.Config
         public int DbReadStatus = 101;
         public int DbProcessParam = 102;
 
+        /// <summary>部件寿命计数区（DB103）：tb_part.plc_address 里的 DB 号应与它一致</summary>
+        public int DbPartLife = 103;
+
         // ==================== 通讯设置 · 上位于 TCP 监听（可选键，缺省用默认值）====================
         public string ListenIp = "127.0.0.1";
         public int ListenPort = 8889;
@@ -184,6 +187,7 @@ namespace Helper.Config
             s.DbWriteControl = Int("通讯设置.PLC.DB块号.写控制", 100, 1, 65535);
             s.DbReadStatus = Int("通讯设置.PLC.DB块号.读状态", 101, 1, 65535);
             s.DbProcessParam = Int("通讯设置.PLC.DB块号.工艺参数", 102, 1, 65535);
+            s.DbPartLife = Int("通讯设置.PLC.DB块号.部件寿命", 103, 1, 65535);
 
             // 监听地址/端口：配置里有就用配置，没有就沿用程序默认
             s.ListenIp = Text("通讯设置.上位机TCP.监听IP", s.ListenIp);

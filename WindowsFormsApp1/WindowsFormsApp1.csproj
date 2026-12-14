@@ -389,6 +389,9 @@
     <EmbeddedResource Include="AlarmPages\CurrentAlarmUC.resx">
       <DependentUpon>CurrentAlarmUC.cs</DependentUpon>
     </EmbeddedResource>
+    <EmbeddedResource Include="DataPages\CylinderStatisticsUC.resx">
+      <DependentUpon>CylinderStatisticsUC.cs</DependentUpon>
+    </EmbeddedResource>
     <EmbeddedResource Include="DataPages\DataPageUC.resx">
       <DependentUpon>DataPageUC.cs</DependentUpon>
     </EmbeddedResource>
