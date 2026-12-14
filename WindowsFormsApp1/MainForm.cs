@@ -926,6 +926,47 @@ namespace WindowsFormsApp1
         }
 
         /// <summary>
+        /// 表结构自检：把系统用到的表逐个检查，缺哪张补哪张。
+        /// 只建缺失的表，不重建已有表——SQLite 重建表要“删旧表”，
+        /// 库里有视图（v_weld_record）引用时会直接报错中断，还会把数据丢在 _FreeSqlTmp_ 里。
+        /// </summary>
+        private void EnsureDatabaseTables()
+        {
+            if (!FreeSQLHelper.IsInitialized) return;
+
+            Type[] tables =
+            {
+                typeof(Device), typeof(Line), typeof(Station), typeof(User), typeof(Role),
+                typeof(LoginLog), typeof(OperateLog), typeof(SysConfig),
+                typeof(Product), typeof(Recipe), typeof(RecipeParam),
+                typeof(WeldTask), typeof(WeldRecord), typeof(WeldCurve), typeof(Alarm),
+                typeof(PlcPoint), typeof(Part)
+            };
+
+            int created = 0;
+            var failed = new List<string>();
+
+            foreach (Type type in tables)
+            {
+                try
+                {
+                    if (FreeSQLHelper.EnsureTable(type)) created++;
+                }
+                catch (Exception ex)
+                {
+                    failed.Add(FreeSQLHelper.GetTableName(type) + "：" + ex.Message);
+                }
+            }
+
+            if (created > 0)
+                LogHelper.Info("表结构自检：补齐 " + created + " 张缺失的表", LogDb);
+
+            if (failed.Count > 0)
+                LogHelper.Warn("表结构自检：以下表未建成，相关页面可能查询失败\r\n  " +
+                               string.Join("\r\n  ", failed.ToArray()), LogDb);
+        }
+
+        /// <summary>
         /// 数据库：SQLite + FreeSql。文件路径、连接超时、是否自动建表全部取自
         /// “系统设置 → 通讯设置 → 数据库”，相对路径按 exe 所在目录解析。
         /// 失败即视为不可开始生产，直接提示用户去设置页改。
@@ -957,6 +998,9 @@ namespace WindowsFormsApp1
 
                 _dbReady = FreeSQLHelper.IsInitialized;
                 _dbFileInUse = dbFile;
+
+                // 表结构自检：新库/新版本上线时只补建缺失的表，已有表一律不动
+                EnsureDatabaseTables();
 
                 LogHelper.Info("数据库初始化完成：" + dbFile +
                                "（超时 " + _settings.DbTimeoutSec + " 秒，" +

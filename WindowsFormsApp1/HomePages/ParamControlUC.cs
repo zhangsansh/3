@@ -1946,8 +1946,9 @@ namespace WindowsFormsApp1.HomePages
         }
 
         /// <summary>
-        /// 首次加载时补齐用到的表（Sqlite 首次部署自动同步结构没打开时，这里兜一次），
-        /// 同步失败只记日志，后续查询会各自报错，不影响页面打开。
+        /// 首次加载时补齐用到的表：只在表不存在时新建，已有表不动。
+        /// （不能直接用 SyncStructure：它发现结构有差异会重建表，
+        ///  SQLite 重建要先删旧表，库里视图 v_weld_record 引用这些表时会被中断并丢数据。）
         /// </summary>
         private void EnsureTables()
         {
@@ -1956,14 +1957,14 @@ namespace WindowsFormsApp1.HomePages
 
             try
             {
-                FreeSQLHelper.Instance.CodeFirst.SyncStructure<Product>();
-                FreeSQLHelper.Instance.CodeFirst.SyncStructure<Recipe>();
-                FreeSQLHelper.Instance.CodeFirst.SyncStructure<RecipeParam>();
-                FreeSQLHelper.Instance.CodeFirst.SyncStructure<OperateLog>();
+                FreeSQLHelper.EnsureTable<Product>();
+                FreeSQLHelper.EnsureTable<Recipe>();
+                FreeSQLHelper.EnsureTable<RecipeParam>();
+                FreeSQLHelper.EnsureTable<OperateLog>();
             }
             catch (Exception ex)
             {
-                LogHelper.Warn("参数管控表结构同步失败（若表已存在可忽略）：" + ex.Message, LogCategory);
+                LogHelper.Warn("参数管控表结构自检失败（若表已存在可忽略）：" + ex.Message, LogCategory);
             }
         }
 

@@ -817,17 +817,41 @@ namespace WindowsFormsApp1.HomePages
         }
 
         /// <summary>
-        /// 完工：把完成数量按计划数量回写（本版本没有逐件采集，
-        /// 正式接入焊接记录后应改为按 tb_weld_record 的 OK/NG 条数统计）。
+        /// 完工：完成数量按该工单的焊接记录统计（result = 1 合格 / 0 不良），
+        /// 只有一条记录都没有时才退回按计划数量回写，避免“没生产也报满数”。
         /// </summary>
         private void btnFinish_Click(object sender, EventArgs e)
         {
             TaskRow row = CurrentTaskRow;
             if (row == null || row.Task == null) return;
 
-            if (MessageBox.Show(this,
-                    string.Format("确认工单「{0}」完工？\r\n完成数量将按计划数量 {1} 回写。", row.Task.TaskNo, row.Task.PlanQty),
-                    "完工确认", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            int okQty = 0;
+            int ngQty = 0;
+
+            try
+            {
+                okQty = (int)FreeSQLHelper.Count<WeldRecord>(
+                    r => r.TaskId == row.Task.Id && r.Result == WeldResult.Ok);
+                ngQty = (int)FreeSQLHelper.Count<WeldRecord>(
+                    r => r.TaskId == row.Task.Id && r.Result == WeldResult.Ng);
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Error(ex, "VK主页面：统计焊接记录失败", MainForm.LogDb);
+                ShowError("统计焊接记录失败：" + ex.Message);
+                return;
+            }
+
+            int finishedQty = okQty + ngQty;
+            bool hasRecords = finishedQty > 0;
+
+            string message = hasRecords
+                ? string.Format("确认工单「{0}」完工？\r\n按焊接记录统计：完成 {1} 件（合格 {2} / 不良 {3}）。",
+                    row.Task.TaskNo, finishedQty, okQty, ngQty)
+                : string.Format("确认工单「{0}」完工？\r\n该工单没有焊接记录，完成数量将按计划数量 {1} 回写。",
+                    row.Task.TaskNo, row.Task.PlanQty);
+
+            if (MessageBox.Show(this, message, "完工确认", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             {
                 return;
             }
@@ -836,13 +860,25 @@ namespace WindowsFormsApp1.HomePages
             {
                 row.Task.Status = TaskStatus.Completed;
                 row.Task.EndTime = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-                row.Task.FinishedQty = row.Task.PlanQty;
-                row.Task.OkQty = row.Task.PlanQty;
-                row.Task.NgQty = 0;
+
+                if (hasRecords)
+                {
+                    row.Task.FinishedQty = finishedQty;
+                    row.Task.OkQty = okQty;
+                    row.Task.NgQty = ngQty;
+                }
+                else
+                {
+                    row.Task.FinishedQty = row.Task.PlanQty;
+                    row.Task.OkQty = row.Task.PlanQty;
+                    row.Task.NgQty = 0;
+                }
 
                 FreeSQLHelper.Update(row.Task);
 
-                LogHelper.Info(string.Format("工单完工：{0}，完成 {1} 件", row.Task.TaskNo, row.Task.FinishedQty),
+                LogHelper.Info(string.Format("工单完工：{0}，完成 {1} 件（合格 {2} / 不良 {3}，来源：{4}）",
+                        row.Task.TaskNo, row.Task.FinishedQty, row.Task.OkQty, row.Task.NgQty,
+                        hasRecords ? "焊接记录" : "计划数量"),
                     MainForm.LogProd);
 
                 LoadTasks();

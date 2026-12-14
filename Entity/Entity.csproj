@@ -51,6 +51,7 @@
     <Compile Include="Line.cs" />
     <Compile Include="LoginLog.cs" />
     <Compile Include="OperateLog.cs" />
+    <Compile Include="Part.cs" />
     <Compile Include="PlcPoint.cs" />
     <Compile Include="Product.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />

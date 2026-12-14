@@ -167,6 +167,108 @@ namespace Helper
 
         #endregion
 
+        #region 表结构自检（只建缺失的表，绝不重建已有表）
+
+        /// <summary>取实体对应的数据库表名（读 [Table(Name=...)]，没标注就用类名）</summary>
+        public static string GetTableName(Type entityType)
+        {
+            if (entityType == null) throw new ArgumentNullException("entityType");
+
+            var attr = entityType.GetCustomAttributes(typeof(FreeSql.DataAnnotations.TableAttribute), false)
+                                 .FirstOrDefault() as FreeSql.DataAnnotations.TableAttribute;
+            return attr != null && !string.IsNullOrWhiteSpace(attr.Name) ? attr.Name : entityType.Name;
+        }
+
+        /// <summary>表（或视图）是否已存在。SQLite 查 sqlite_master，其它库用 select 试一次。</summary>
+        public static bool TableExists(string tableName)
+        {
+            if (string.IsNullOrWhiteSpace(tableName)) return false;
+
+            var db = _fsql;
+            if (db == null) return false;
+
+            try
+            {
+                // SQLite / MySQL / SQL Server 通用写法；SQLite 会把 sqlite_master 当系统表查
+                object n = db.Ado.ExecuteScalar(
+                    "select count(1) from sqlite_master where name = @name", new { name = tableName });
+                return Convert.ToInt32(n) > 0;
+            }
+            catch
+            {
+                // 非 SQLite 的库没有 sqlite_master，退回“能不能 select 出行”判断
+                try
+                {
+                    db.Ado.ExecuteScalar("select 1 from " + tableName + " where 1 = 0");
+                    return true;
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 只在该表不存在时才建表，返回是否真的建了。
+        /// 这样既能在全新库上把表补齐，又不会去重建线上已有的表——
+        /// 重建（SQLite 走“建临时表 → 拷贝 → 删旧表 → 改名”）一旦库里有视图、
+        /// 触发器或外键引用这张表，删旧表就会报错中断，还会把数据留在 _FreeSqlTmp_ 里。
+        /// </summary>
+        public static bool EnsureTable<T>() where T : class
+        {
+            return EnsureTable(typeof(T));
+        }
+
+        /// <summary>同上，按 Type 版本，便于在数组里批量调用</summary>
+        public static bool EnsureTable(Type entityType)
+        {
+            if (entityType == null) throw new ArgumentNullException("entityType");
+
+            var db = _fsql;
+            if (db == null) return false;
+
+            string tableName = GetTableName(entityType);
+            if (TableExists(tableName)) return false;
+
+            // 上次中断留下的临时表会挡住新建（同名表已存在的判断会错乱），先清掉
+            try
+            {
+                db.Ado.ExecuteNonQuery("drop table if exists _FreeSqlTmp_" + tableName);
+            }
+            catch
+            {
+                // 临时表清理失败不致命，继续尝试建表
+            }
+
+            db.CodeFirst.SyncStructure(entityType);
+            return true;
+        }
+
+        /// <summary>批量补齐缺失的表（传实体类型；已存在的一个都不动）</summary>
+        public static int EnsureTables(params Type[] entityTypes)
+        {
+            if (entityTypes == null || entityTypes.Length == 0) return 0;
+
+            int created = 0;
+            foreach (var type in entityTypes)
+            {
+                if (type == null) continue;
+                try
+                {
+                    if (EnsureTable(type)) created++;
+                }
+                catch (Exception ex)
+                {
+                    // 单张表失败不影响其它表，调用方决定是否记日志
+                    throw new InvalidOperationException("建表失败（" + GetTableName(type) + "）：" + ex.Message, ex);
+                }
+            }
+            return created;
+        }
+
+        #endregion
+
         #region 新增
 
         /// <summary>
