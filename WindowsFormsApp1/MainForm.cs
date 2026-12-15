@@ -940,7 +940,9 @@ namespace WindowsFormsApp1
                 typeof(LoginLog), typeof(OperateLog), typeof(SysConfig),
                 typeof(Product), typeof(Recipe), typeof(RecipeParam),
                 typeof(WeldTask), typeof(WeldRecord), typeof(WeldCurve), typeof(Alarm),
-                typeof(PlcPoint), typeof(Part)
+                typeof(AlarmGuide), typeof(PlcPoint), typeof(Part),
+                typeof(PressureCurve), typeof(PressureCurvePoint), typeof(SfcMessage),
+                typeof(TraceCode), typeof(TraceLog)
             };
 
             int created = 0;

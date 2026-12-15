@@ -45,6 +45,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Alarm.cs" />
+    <Compile Include="AlarmGuide.cs" />
     <Compile Include="Class1.cs" />
     <Compile Include="Device.cs" />
     <Compile Include="EnergySavingHourRecord.cs" />
@@ -62,13 +63,18 @@
     <Compile Include="OperateLog.cs" />
     <Compile Include="Part.cs" />
     <Compile Include="PlcPoint.cs" />
+    <Compile Include="PressureCurve.cs" />
+    <Compile Include="PressureCurvePoint.cs" />
     <Compile Include="Product.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="Recipe.cs" />
     <Compile Include="RecipeParam.cs" />
     <Compile Include="Role.cs" />
+    <Compile Include="SfcMessage.cs" />
     <Compile Include="Station.cs" />
     <Compile Include="SysConfig.cs" />
+    <Compile Include="TraceCode.cs" />
+    <Compile Include="TraceLog.cs" />
     <Compile Include="User.cs" />
     <Compile Include="VisionCpkHourRecord.cs" />
     <Compile Include="VWeldRecord.cs" />

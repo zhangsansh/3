@@ -137,6 +137,65 @@ namespace Helper.Config
         public int UploadRetryIntervalSec = 10;
         public int UploadBatchCount = 50;
 
+        // ==================== SFC 模组（SFC / MES 工单与过站接口）====================
+        /// <summary>是否启用 SFC 接口；关闭后页面只做本地模拟与查询</summary>
+        public bool SfcEnabled = true;
+
+        /// <summary>SFC 服务根地址，例如 http://10.10.20.5:8080/api/sfc（末尾斜杠会自动去掉）</summary>
+        public string SfcBaseUrl = "";
+
+        /// <summary>站别代码（报文里的 station）</summary>
+        public string SfcStation = "";
+
+        /// <summary>线别代码（报文里的 line）</summary>
+        public string SfcLine = "";
+
+        /// <summary>接口 Token（非空时按 Authorization: Bearer 发送）</summary>
+        public string SfcToken = "";
+
+        /// <summary>接口超时（秒）</summary>
+        public int SfcTimeoutSec = 5;
+
+        /// <summary>失败重试次数</summary>
+        public int SfcRetry = 1;
+
+        /// <summary>是否默认走本地模拟应答（现场没有 MES 时调试用）</summary>
+        public bool SfcMockMode = false;
+
+        // ==================== Trace 模组（追溯码绑定 / 上传 / 查询）====================
+        /// <summary>是否启用追溯上传接口；关闭后只做本地绑定与本地追溯</summary>
+        public bool TraceEnabled = true;
+
+        /// <summary>追溯服务根地址，例如 http://10.10.20.5:8080/api/trace（末尾斜杠会自动去掉）</summary>
+        public string TraceBaseUrl = "";
+
+        /// <summary>站别代码（报文里的 station）</summary>
+        public string TraceStation = "";
+
+        /// <summary>线别代码（报文里的 line）</summary>
+        public string TraceLine = "";
+
+        /// <summary>接口 Token（非空时按 Authorization: Bearer 发送）</summary>
+        public string TraceToken = "";
+
+        /// <summary>接口超时（秒）</summary>
+        public int TraceTimeoutSec = 5;
+
+        /// <summary>失败重试次数</summary>
+        public int TraceRetry = 1;
+
+        /// <summary>是否默认走本地模拟应答</summary>
+        public bool TraceMockMode = false;
+
+        /// <summary>绑定成功后是否自动上传一次</summary>
+        public bool TraceAutoUpload = false;
+
+        /// <summary>是否允许页面轮询 PLC 追溯交互区（DB107）</summary>
+        public bool TracePlcEnabled = false;
+
+        /// <summary>PLC 追溯交互 DB 块号（读写字符串与请求位）</summary>
+        public int TraceDbBlock = 107;
+
         // ==================== 云智判 ====================
         public bool CloudEnabled = true;
         public string CloudUrl = "";
@@ -243,8 +302,28 @@ namespace Helper.Config
             s.UploadRetryIntervalSec = Int("上传设置.重试间隔秒", 10, 1, 600);
             s.UploadBatchCount = Int("上传设置.批量上传条数", 50, 1, 1000);
 
-            s.CloudEnabled = Bool("云智判.启用", true);
-            s.CloudUrl = Text("云智判.服务地址", "");
+            s.SfcEnabled = Bool("SFC模组.启用", true);
+            s.SfcBaseUrl = Text("SFC模组.服务地址", "");
+            s.SfcStation = Text("SFC模组.站别", "");
+            s.SfcLine = Text("SFC模组.线别", "");
+            s.SfcToken = Text("SFC模组.Token", "");
+            s.SfcTimeoutSec = Int("SFC模组.超时秒", 5, 1, 600);
+            s.SfcRetry = Int("SFC模组.重试次数", 1, 0, 10);
+            s.SfcMockMode = Bool("SFC模组.本地模拟", false);
+
+            s.TraceEnabled = Bool("Trace模组.启用", true);
+            s.TraceBaseUrl = Text("Trace模组.服务地址", "");
+            s.TraceStation = Text("Trace模组.站别", "");
+            s.TraceLine = Text("Trace模组.线别", "");
+            s.TraceToken = Text("Trace模组.Token", "");
+            s.TraceTimeoutSec = Int("Trace模组.超时秒", 5, 1, 600);
+            s.TraceRetry = Int("Trace模组.重试次数", 1, 0, 10);
+            s.TraceMockMode = Bool("Trace模组.本地模拟", false);
+            s.TraceAutoUpload = Bool("Trace模组.绑定后自动上传", false);
+            s.TracePlcEnabled = Bool("Trace模组.读PLC", false);
+            s.TraceDbBlock = Int("Trace模组.DB块号", 107, 1, 65535);
+
+            s.CloudEnabled = Bool("云智判.启用", true);            s.CloudUrl = Text("云智判.服务地址", "");
             s.CloudModel = Text("云智判.模型名称", "");
             s.CloudModelVersion = Text("云智判.模型版本", "");
             s.CloudTimeoutSec = Int("云智判.超时秒", 10, 1, 600);
