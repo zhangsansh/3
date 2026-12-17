@@ -1,4 +1,4 @@
-namespace WindowsFormsApp1.OperationPages
+﻿namespace WindowsFormsApp1.OperationPages
 {
     partial class SFCModuleUC
     {
@@ -482,6 +482,7 @@ namespace WindowsFormsApp1.OperationPages
             this.panelToolbar.Controls.Add(this.labelSn);
             this.panelToolbar.Controls.Add(this.txtWorkOrder);
             this.panelToolbar.Controls.Add(this.labelWorkOrder);
+            this.panelToolbar.AutoScroll = true;
             this.panelToolbar.Dock = System.Windows.Forms.DockStyle.Top;
             this.panelToolbar.Location = new System.Drawing.Point(12, 12);
             this.panelToolbar.Name = "panelToolbar";
@@ -493,18 +494,19 @@ namespace WindowsFormsApp1.OperationPages
             this.labelConn.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
             this.labelConn.Font = new System.Drawing.Font("微软雅黑", 9F, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Point, ((byte)(134)));
             this.labelConn.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(158)))), ((int)(((byte)(163)))), ((int)(((byte)(171)))));
-            this.labelConn.Location = new System.Drawing.Point(936, 16);
+            this.labelConn.Location = new System.Drawing.Point(1052, 16);
             this.labelConn.Name = "labelConn";
-            this.labelConn.Size = new System.Drawing.Size(240, 26);
+            this.labelConn.Size = new System.Drawing.Size(112, 26);
             this.labelConn.TabIndex = 10;
             this.labelConn.Text = "● 未配置 MES";
             this.labelConn.TextAlign = System.Drawing.ContentAlignment.MiddleRight;
             // 
             // checkBoxMock
             // 
+            this.checkBoxMock.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
             this.checkBoxMock.Font = new System.Drawing.Font("微软雅黑", 9F, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Point, ((byte)(134)));
             this.checkBoxMock.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(48)))), ((int)(((byte)(49)))), ((int)(((byte)(51)))));
-            this.checkBoxMock.Location = new System.Drawing.Point(952, 19);
+            this.checkBoxMock.Location = new System.Drawing.Point(948, 19);
             this.checkBoxMock.Name = "checkBoxMock";
             this.checkBoxMock.Size = new System.Drawing.Size(92, 22);
             this.checkBoxMock.TabIndex = 9;

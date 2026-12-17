@@ -1,5 +1,6 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -13,6 +14,7 @@ using Helper.Config;
 using Newtonsoft.Json;
 using WindowsFormsApp1.AlarmPages;
 using WindowsFormsApp1.DataPages;
+using WindowsFormsApp1.Framework;
 using WindowsFormsApp1.HomePages;
 using WindowsFormsApp1.IntroductionPages;
 using WindowsFormsApp1.MonitoringPages;
@@ -42,12 +44,16 @@ namespace WindowsFormsApp1
     ///     · 阻塞操作（PLC 连接、MQTT 连接）放 Task.Run，避免卡住界面；
     ///     · 协议回调（TCP 收包、MQTT 消息）只写日志，不直接碰控件。
     ///
-    /// 三、生产状态机
-    ///     已停止(_isRunning=false,_connecting=false)
+    /// 三、生产状态机（顶部「开始 / 中断 / 停止」三键，详见 region 10）
+    ///     已停止(_isRunning=false, _isPaused=false, _connecting=false)
     ///        →【开始】→ 连接中(_connecting=true)
-    ///        → 连接成功 → 运行中(_isRunning=true)
+    ///        → 连接成功 → 运行中(_isRunning=true, _isPaused=false)
     ///        → 连接失败 → 回已停止（用户取消则静默回退，不弹框）
-    ///     运行中 PLC 掉线由状态定时器发现 → StopProduction 自动停机。
+    ///     运行中 →【中断】→ 已中断(_isPaused=true)：PLC 保持连接，页面采集 / 报警不停
+    ///           →【继续】→ 运行中
+    ///     停止态 / 运行中 / 已中断 →【停止】→ 已停止（断开 PLC，设备状态回写离线）
+    ///     连接中 →【停止】= 取消本次连接（_startCancelled=true，连接返回后静默回退）
+    ///     运行中 / 已中断 PLC 掉线由状态定时器发现 → StopProduction 自动停机。
     ///
     /// 四、日志
     ///     根目录 = exe 目录下的 Logs（目录名可配：系统设置.日志.根目录），按连接分文件夹，
@@ -57,7 +63,12 @@ namespace WindowsFormsApp1
     ///     1 配置与常量 / 2 运行期字段 / 3 对外只读属性 / 4 页面单例与清单
     ///     5 构造与生命周期 / 6 页面初始化与切换 / 7 协议装配 / 8 MQTT
     ///     9 对外通讯接口 / 10 生产启停 / 11 状态刷新与状态栏 / 12 设置热更新
-    ///     13 数据库回写 / 14 退出清理 / 15 顶部导航 / 16 通用工具
+    ///     13 数据库回写 / 14 退出清理 / 15 顶部导航 / 18 权限控制
+    ///     17 供页面调用的控制接口 / 16 通用工具
+    ///
+    /// 六、权限（详见 region 18）
+    ///     程序打开、没人登录时按“普通员工（操作员 1 级）”运行；登录后按账号角色等级放开。
+    ///     判定只在 PermissionManager 里做，本窗体负责把结果翻译成界面状态与提示。
     /// </summary>
     public partial class MainForm : Form
     {
@@ -74,8 +85,8 @@ namespace WindowsFormsApp1
         /// <summary>开机读到的配置快照；静态字段初始化与静态方法都用它</summary>
         private static readonly RuntimeSettings Config = LoadConfig();
 
-        /// <summary>操作日志 / 设备状态回写时使用的操作人（本版本无登录会话，固定为 system）</summary>
-        private const string SystemUser = "system";
+        /// <summary>操作日志 / 设备状态回写时的操作人占位名（未登录时用，见 PermissionManager.OperatorName）</summary>
+        private const string SystemUser = PermissionManager.AnonymousOperator;
 
         /// <summary>通用事件日志的分类兜底名，用于“日志系统还没起来就出错”的极端情况</summary>
         private const string BootstrapLogCategory = "System";
@@ -227,10 +238,13 @@ namespace WindowsFormsApp1
 
         // ---------- 2.6 生产状态 ----------
 
-        /// <summary>是否已进入运行态（PLC 已连上）</summary>
+        /// <summary>是否已进入运行态（PLC 已连上）。暂停期间仍为 true，表示“设备在线、生产暂停”</summary>
         private bool _isRunning;
 
-        /// <summary>是否正在连接 PLC（此时“开始”禁用、“停止”用于取消）</summary>
+        /// <summary>是否处于“已中断”（暂停生产）：只在 _isRunning=true 时有效，PLC 连接与页面采集都保持</summary>
+        private bool _isPaused;
+
+        /// <summary>是否正在连接 PLC（此时“开始”禁用、“停止”用于取消、“中断”禁用）</summary>
         private bool _connecting;
 
         /// <summary>连接过程中用户点了“停止”，连接返回后据此静默回退</summary>
@@ -243,8 +257,14 @@ namespace WindowsFormsApp1
         /// <summary>当前设备台账，可能为 null</summary>
         public Device CurrentDevice { get { return _currentDevice; } }
 
-        /// <summary>是否处于运行状态</summary>
+        /// <summary>
+        /// 是否处于运行状态（含“已中断”）。页面用它判断“设备是否在运行”，
+        /// 暂停时仍为 true —— 采集、曲线、报警要继续，只有生产动作停下。
+        /// </summary>
         public bool IsRunning { get { return _isRunning; } }
+
+        /// <summary>是否处于“已中断”状态（暂停生产但 PLC 保持连接）</summary>
+        public bool IsPaused { get { return _isRunning && _isPaused; } }
 
         /// <summary>当前生效的运行参数快照（只读）</summary>
         public RuntimeSettings Settings { get { return _settings; } }
@@ -424,11 +444,15 @@ namespace WindowsFormsApp1
             Resize += MainForm_Resize;
 
             // 运行期按钮状态统一由 UpdateStartButtons 管理，这里先摆到“停止”态
+            // （开始可用 / 中断禁用 / 停止禁用，与 UpdateStartButtons 的状态表一致）
             _isRunning = false;
+            _isPaused = false;
+            _connecting = false;
             UpdateStartButtons();
 
-            // 暂停功能本版本未实现，置灰避免误点（按钮保留，便于后续扩展）
-            Pausebutton.Enabled = false;
+            // 「中断」按钮在 Designer 里没有绑定事件，统一在构造函数里绑，
+            // 与导航按钮同一套 BindClick（先退订再订阅，避免重复挂接）
+            BindClick(Pausebutton, Pausebutton_Click);
 
             // 状态定时器：只在窗体存在期间运行，退出时在 OnFormClosing 停止
             _statusTimer.Interval = Config.StatusRefreshMs;
@@ -436,6 +460,12 @@ namespace WindowsFormsApp1
 
             // 设置页保存落盘后会触发 Saved，这里立刻做热更新，不用重启程序
             SettingsConfigHelper.Saved += OnSettingsSaved;
+
+            // 权限：启动即落到“默认普通员工（操作员）”，并在状态栏挂一个权限标签；
+            // 之后登录 / 退出登录由用户页改 PermissionManager，这里被动刷新界面
+            PermissionManager.Reset();
+            PermissionManager.Changed += OnPermissionChanged;
+            EnsurePermissionLabel();
 
             // 导航按钮在这里统一绑定：BindClick 先退订再订阅，避免 Designer 与本文件各绑一次
             BindClick(HomePagebutton, HomePagebutton_Click);
@@ -469,6 +499,10 @@ namespace WindowsFormsApp1
 
             // 先把页面单例建好，再装配协议，最后显示默认的主页面
             InitializePages();
+
+            // 权限先对齐界面：导航按钮 / 三键可用性按“默认普通员工”摆好，再显示首页
+            ApplyPermissions();
+
             InitProtocols();
             ShowPage(HomePage);
 
@@ -625,6 +659,7 @@ namespace WindowsFormsApp1
         {
             // 先摘事件，避免退出过程中设置页或定时器再回调进来
             SettingsConfigHelper.Saved -= OnSettingsSaved;
+            PermissionManager.Changed -= OnPermissionChanged;
             _statusTimer.Tick -= StatusTimer_Tick;
             _statusTimer.Stop();
 
@@ -634,21 +669,6 @@ namespace WindowsFormsApp1
             FormFactory.CloseAll();
 
             base.OnFormClosing(e);
-        }
-
-        /// <summary>
-        /// 按当前状态刷新“开始 / 停止”两个按钮：
-        /// 连接中 → 开始禁用（防重复点）、停止可用（用于取消连接）；
-        /// 运行中 → 开始禁用、停止可用；
-        /// 空闲   → 开始可用、停止禁用。
-        /// </summary>
-        private void UpdateStartButtons()
-        {
-            if (Startbutton == null || Stopbutton == null) return;
-
-            Startbutton.Enabled = !_connecting && !_isRunning;
-            Startbutton.Text = _connecting ? "连接中..." : "开始";
-            Stopbutton.Enabled = _connecting || _isRunning;
         }
 
         #endregion
@@ -725,6 +745,25 @@ namespace WindowsFormsApp1
             if (page == null || page.IsDisposed)
             {
                 LogHelper.Warn("页面实例未初始化，忽略本次切换", LogPage);
+                return;
+            }
+
+            // 权限门：一级页面也过一遍（FormFactory 里已经有一道，这里保证“无权页面绝不占据 panel1”）
+            if (!PermissionManager.CanOpenPage(page.GetType()))
+            {
+                PermissionKey? need = PermissionManager.PagePermission(page.GetType());
+                LogHelper.Warn("权限不足，拒绝切换到页面：" + page.GetType().Name +
+                               (need.HasValue ? "（需要 " + PermissionManager.PermissionText(need.Value) + "）" : string.Empty),
+                               LogPage);
+
+                // 已经在承载区里的无权页面（例如刚退出登录）先退回首页，再提示
+                Control home = HomePage;
+                if (page != home && home != null && !home.IsDisposed)
+                {
+                    FormFactory.ShowInstanceInContainer(panel1, home);
+                }
+
+                PermissionManager.NotifyDenied(page.GetType());
                 return;
             }
 
@@ -1056,7 +1095,10 @@ namespace WindowsFormsApp1
             }
         }
 
-        /// <summary>S7：只设置连接参数，真正连接放在“开始”按钮，避免启动时卡界面</summary>
+        /// <summary>
+        /// S7：只设置连接参数（含读写超时），真正连接放在「开始」按钮，避免启动时卡界面。
+        /// 各页面读写 PLC 时只看 S7PlcHelper.IsConnected()，连接从一开始就由这里统一管起来。
+        /// </summary>
         private void InitS7()
         {
             try
@@ -1069,19 +1111,31 @@ namespace WindowsFormsApp1
 
                 if (string.IsNullOrWhiteSpace(_plcIp))
                 {
+                    // 清掉旧的连接参数，保证页面读到的“未连接”是真实状态，而不是沿用上一次的 IP
+                    S7PlcHelper.Configure(string.Empty, 0, 0, _plcCpu, PlcTimeoutMs);
                     LogHelper.Warn("PLC 未配置 IP 地址（设置页与设备台账均为空），跳过 S7 初始化", LogPlc);
                     return;
                 }
 
-                S7PlcHelper.Init(_plcIp, _plcRack, _plcSlot, _plcCpu);
-
-                LogHelper.Info(string.Format("S7 参数初始化完成：{0} Rack={1} Slot={2} 超时={3}ms 重连={4}s",
-                    _plcIp, _plcRack, _plcSlot, PlcTimeoutMs, _settings.PlcReconnectSec), LogPlc);
+                ApplyPlcEndpoint();
             }
             catch (Exception ex)
             {
                 LogHelper.Error(ex, "S7 参数初始化失败", LogPlc);
             }
+        }
+
+        /// <summary>
+        /// 把当前生效的 PLC 连接参数（IP / 端口 / 机架 / 槽号 / CPU 型号 / 超时）交给 S7PlcHelper。
+        /// 启动、开始生产前、设置保存后三处都走这里，避免各写一份导致参数（尤其超时与端口）不一致。
+        /// </summary>
+        private void ApplyPlcEndpoint()
+        {
+            S7PlcHelper.Configure(_plcIp, _plcRack, _plcSlot, _plcCpu, PlcTimeoutMs, _settings.PlcPort);
+
+            LogHelper.Info(string.Format("S7 参数已生效：{0}:{1} Rack={2} Slot={3} CPU={4} 超时={5}ms 重连={6}s",
+                _plcIp, _settings.PlcPort, _plcRack, _plcSlot, ((S7CpuType)_plcCpu).ToText(), PlcTimeoutMs,
+                _settings.PlcReconnectSec), LogPlc);
         }
 
         /// <summary>
@@ -1454,7 +1508,63 @@ namespace WindowsFormsApp1
 
         #endregion
 
-        #region 10. 生产启停
+        #region 10. 生产启停（开始 / 中断 / 停止 三键）
+
+        #region 10.0 三键状态机（唯一以 _isRunning / _isPaused / _connecting 为准的地方）
+
+        /*
+         * 三键与状态的对应关系（Enabled / Text 全部由 UpdateStartButtons 一处算出，
+         * 页面、状态栏、首页按钮只读 IsRunning / IsPaused，不各自维护一套判断）：
+         *
+         *   状态      开始                中断              停止
+         *   已停止    可用「开始」        禁用              禁用
+         *   连接中    禁用「连接中…」     禁用              可用「取消」= 取消本次连接
+         *   运行中    禁用                可用「中断」      可用「停止」
+         *   已中断    禁用                可用「继续」      可用「停止」
+         *
+         * 状态迁移只发生在本 region 的三个 Click 处理方法里：
+         *   开始：已停止 → 连接中 → 运行中（失败 / 取消 → 回到已停止）
+         *   中断：运行中 ↔ 已中断（PLC 连接始终不断，页面采集与报警继续）
+         *   停止：连接中 = 取消；运行中 / 已中断 = 停机并断开 PLC
+         */
+
+        /// <summary>
+        /// 按当前运行态刷新「开始 / 中断 / 停止」三个按钮的可用性与文字。
+        /// 任何状态变化（进入连接、连接成功、连接失败、中断、继续、停止）都必须调用一次。
+        /// </summary>
+        private void UpdateStartButtons()
+        {
+            if (Startbutton == null || Stopbutton == null) return;
+
+            bool running = _isRunning;
+            bool paused = running && _isPaused;
+            bool connecting = _connecting;
+
+            // 注意：这里不再把“权限不足”做成置灰。
+            // 置灰的按钮点不动、也不弹提示，现场只会觉得“按钮坏了”；
+            // 所以三键始终按运行态启用，权限在 Click 入口用 EnsurePermission 拦一次并说明原因。
+
+            // ① 开始：只有“已停止”可用。连接中 / 运行中 / 已中断一律禁用，
+            //    已中断的恢复走「中断」按钮，避免两个入口都能恢复生产
+            Startbutton.Enabled = !connecting && !running;
+            Startbutton.Text = connecting ? "连接中..." : "开始";
+
+            // ② 中断：运行中可用，文字随暂停态切换（中断 / 继续），一个按钮两个方向
+            if (Pausebutton != null)
+            {
+                Pausebutton.Enabled = running && !connecting;
+                Pausebutton.Text = paused ? "继续" : "中断";
+            }
+
+            // ③ 停止：连接中可用（取消连接）、运行中 / 已中断可用（停机）。
+            //    连接中改叫“取消”，让现场明确这一步不会真的启动设备
+            Stopbutton.Enabled = connecting || running;
+            Stopbutton.Text = connecting ? "取消" : "停止";
+        }
+
+        #endregion
+
+        #region 10.1 开始生产（PLC 连接入口）
 
         /// <summary>
         /// 开始生产：校验前置条件 → 后台连接 PLC（连接期间可取消）→ 成功后进入运行态。
@@ -1463,6 +1573,9 @@ namespace WindowsFormsApp1
         private async void Startbutton_Click(object sender, EventArgs e)
         {
             if (_shutdown || _isRunning || _connecting) return;
+
+            // 权限：启停入口统一在这里拦一次（按钮已置灰，页面调用 RequestStartProduction 也要走这里）
+            if (!EnsurePermission(PermissionKey.ProductionControl)) return;
 
             if (!CheckStartPreconditions()) return;
 
@@ -1546,7 +1659,8 @@ namespace WindowsFormsApp1
                 return BlockStart("PLC 未配置 IP 地址，请到「系统设置 → 通讯设置」中填写后保存。");
             }
 
-            S7PlcHelper.Init(_plcIp, _plcRack, _plcSlot, _plcCpu);
+            // 每次开始生产前都按最新参数重建一次（含超时），页面随后读到的就是这套连接
+            ApplyPlcEndpoint();
             return true;
         }
 
@@ -1564,15 +1678,16 @@ namespace WindowsFormsApp1
                 return;
             }
 
-            LogHelper.Warn("开始生产失败：PLC 连接失败 " + _plcIp, LogPlc);
+            LogHelper.Warn("开始生产失败：PLC 连接失败 " + _plcIp + "，原因：" + S7PlcHelper.LastError, LogPlc);
 
             MessageBox.Show(
                 "PLC 连接失败，请依次检查：\r\n" +
                 "1. 网络是否通畅（可先 ping " + _plcIp + "）\r\n" +
                 "2. IP、机架号、槽号是否与实物一致（当前 " + _plcIp +
                 " Rack=" + _plcRack + " Slot=" + _plcSlot + "）\r\n" +
-                "3. PLC 是否允许来自远程对象的 PUT/GET 访问\r\n" +
-                "详细原因见 Logs 目录下的日志。",
+                "3. PLC 是否允许来自远程对象的 PUT/GET 访问\r\n\r\n" +
+                "PLC 返回：" + (string.IsNullOrEmpty(S7PlcHelper.LastError) ? "（无详细信息）" : S7PlcHelper.LastError) + "\r\n" +
+                "详细记录见 Logs 目录下的 PLC 日志。",
                 "连接失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
 
@@ -1600,7 +1715,9 @@ namespace WindowsFormsApp1
             // 启动时 TCP 没起来（端口占用等），这里顺手再试一次
             if (!_tcpReady) StartTcpServer();
 
+            // 进入运行态一定不是暂停态：上一次停机没收干净也不会串到这个状态
             _isRunning = true;
+            _isPaused = false;
             UpdateStartButtons();
 
             UpdateDeviceStatus(DeviceStatus.Running);
@@ -1612,6 +1729,97 @@ namespace WindowsFormsApp1
             LogHelper.Info("开始生产：" + _currentDevice.DeviceName + "（" + _plcIp + "）", LogProd);
         }
 
+        #endregion
+
+        #region 10.2 中断 / 继续（暂停生产，PLC 保持连接）
+
+        /*
+         * 中断 = 暂停生产，不是停机：
+         *   · PLC 连接保持，不 Disconnect —— 页面上的曲线、输入输出监控、报警采集继续跑；
+         *   · 设备状态回写 Online（在线但未生产），MES / 看板能区分“运行中”和“已中断”；
+         *   · 不做任何 PLC 写操作，避免在暂停瞬间改变现场输出；
+         *   · 恢复时先确认 PLC 仍在线，离线就走正常停机流程，不把界面留在“假运行”里。
+         */
+
+        /// <summary>
+        /// 中断 / 继续：运行中 ↔ 已中断。
+        /// 连接中或已停止时点它只给提示，不改变状态（按钮此时本来就是禁用的，这里做二次保护）。
+        /// </summary>
+        private void Pausebutton_Click(object sender, EventArgs e)
+        {
+            if (_shutdown) return;
+
+            // 权限：中断 / 继续同样属于生产控制（停止是安全动作，不在此列）
+            if (!EnsurePermission(PermissionKey.ProductionControl)) return;
+
+            if (_connecting)
+            {
+                ShowStatus("正在连接 PLC，无法中断");
+                return;
+            }
+
+            if (!_isRunning)
+            {
+                ShowStatus("当前未运行，无需中断");
+                return;
+            }
+
+            if (_isPaused) ResumeProduction();
+            else PauseProduction();
+        }
+
+        /// <summary>中断生产：只置暂停标志、回写设备状态，不动 PLC 连接</summary>
+        private void PauseProduction()
+        {
+            if (!_isRunning || _isPaused) return;
+
+            _isPaused = true;
+
+            // 在线但未生产：页面与 MES 都能从状态字段看出“设备还在，生产暂停”
+            UpdateDeviceStatus(DeviceStatus.Online);
+
+            UpdateStartButtons();
+            RefreshStatusLabels();
+            ShowStatus("已中断生产（PLC 保持连接，采集与报警继续）");
+
+            WriteOperateLog("中断生产：PLC 保持连接，采集与报警继续", true);
+            LogHelper.Info("中断生产：PLC 保持连接 " + _plcIp, LogProd);
+        }
+
+        /// <summary>继续生产：清暂停标志、设备状态回到运行中；PLC 已掉线则直接停机</summary>
+        private void ResumeProduction()
+        {
+            if (!_isRunning || !_isPaused) return;
+
+            // 暂停期间 PLC 可能已经掉线（掉线检测会先停机，这里再兜一层）
+            if (!S7PlcHelper.IsConnected())
+            {
+                StopProduction("继续生产前检测到 PLC 未连接");
+                MessageBox.Show("PLC 连接已断开，无法继续生产，已自动停止。", "通讯中断",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            _isPaused = false;
+
+            UpdateDeviceStatus(DeviceStatus.Running);
+
+            UpdateStartButtons();
+            RefreshStatusLabels();
+            ShowStatus("已继续生产");
+
+            WriteOperateLog("继续生产：恢复运行", true);
+            LogHelper.Info("继续生产：PLC " + _plcIp, LogProd);
+        }
+
+        #endregion
+
+        #region 10.3 停止生产（PLC 断开出口）
+
+        /// <summary>
+        /// 停止按钮：连接中 = 取消本次连接（按钮文字同步显示“取消”）；
+        /// 运行中 / 已中断 = 正常停机，两条路径都不会留下半连接状态。
+        /// </summary>
         private void Stopbutton_Click(object sender, EventArgs e)
         {
             // 连接中点“停止”等于取消本次连接
@@ -1625,11 +1833,17 @@ namespace WindowsFormsApp1
             StopProduction("手动停止");
         }
 
-        /// <summary>停止生产：断开 PLC → 设备状态回写离线 → 按钮复位 → 提示与日志</summary>
+        /// <summary>
+        /// 停止生产（三键里唯一的断开出口，也是掉线自动停机的唯一入口）：
+        /// 清运行态与暂停态 → 断开 PLC → 设备状态回写离线 → 按钮复位 → 提示与日志。
+        /// </summary>
         private void StopProduction(string reason)
         {
             bool wasRunning = _isRunning;
+            bool wasPaused = _isPaused;
+
             _isRunning = false;
+            _isPaused = false;
 
             try
             {
@@ -1644,22 +1858,26 @@ namespace WindowsFormsApp1
             UpdateDeviceStatus(DeviceStatus.Offline);
 
             if (wasRunning)
-                WriteOperateLog("停止生产：" + reason, true);
+                WriteOperateLog("停止生产：" + reason + (wasPaused ? "（由中断态停止）" : string.Empty), true);
 
             UpdateStartButtons();
             RefreshStatusLabels();
             ShowStatus("已停止：" + reason);
 
             if (wasRunning)
-                LogHelper.Info("停止生产：" + reason, LogProd);
+                LogHelper.Info("停止生产：" + reason + (wasPaused ? "（由中断态停止）" : string.Empty), LogProd);
         }
+
+        #endregion
 
         #endregion
 
         #region 11. 状态刷新（状态定时器 + 顶部状态栏）
 
         /// <summary>
-        /// 状态定时器：始终刷新状态栏；仅在“运行中”检测 PLC 掉线，掉线立即停机并提示。
+        /// 状态定时器：始终刷新状态栏；运行中 / 已中断都检测 PLC 掉线，掉线立即停机并提示。
+        /// 掉线判定只看 S7PlcHelper.IsConnected()：任何一次读写异常导致 socket 断开后，
+        /// 该方法立刻返回 false，不需要额外探活报文。
         /// </summary>
         private void StatusTimer_Tick(object sender, EventArgs e)
         {
@@ -1667,13 +1885,18 @@ namespace WindowsFormsApp1
 
             RefreshStatusLabels();
 
-            if (!_isRunning || S7PlcHelper.IsConnected()) return;
+            // 连接中不做掉线判定：此时连接失败由开始流程（HandleConnectFailure）自己处理
+            if (!_isRunning || _connecting || S7PlcHelper.IsConnected()) return;
 
-            LogHelper.Warn("检测到 PLC 连接断开，自动停止生产", LogPlc);
-            StopProduction("PLC 连接断开");
+            // 停机前先把原因取出来，停机过程会断开连接、清掉部分现场信息
+            string detail = S7PlcHelper.LastError;
+            LogHelper.Warn("检测到 PLC 连接断开，自动停止生产。" + S7PlcHelper.Describe(), LogPlc);
 
-            MessageBox.Show("PLC 连接已断开，已自动停止生产。", "通讯中断",
-                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            StopProduction(_isPaused ? "PLC 连接断开（中断态）" : "PLC 连接断开");
+
+            MessageBox.Show("PLC 连接已断开，已自动停止生产。\r\n\r\n" +
+                            (string.IsNullOrEmpty(detail) ? "未记录到具体原因。" : "最后一次通讯错误：" + detail),
+                "通讯中断", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
 
         // ---------- 指示档位：决定文字颜色 ----------
@@ -1746,8 +1969,13 @@ namespace WindowsFormsApp1
             RuntimeSettings cfg = _settings ?? Config;
             List<ProtocolStatusRow> rows = new List<ProtocolStatusRow>(10);
 
-            // 1) 运行状态
-            if (_isRunning)
+            // 1) 运行状态（运行中 / 已中断 / 连接中 / 已停止 / 退出中，与三键状态机一一对应）
+            if (_isRunning && _isPaused)
+            {
+                rows.Add(Row("运行状态", "● 已中断", "已中断", string.Empty, StatusLevel.Warn,
+                    "已中断生产：PLC 保持连接，页面采集与报警继续，点「继续」恢复生产"));
+            }
+            else if (_isRunning)
             {
                 rows.Add(Row("运行状态", "● 运行中", "运行中", string.Empty, StatusLevel.Ok,
                     "整机运行中：焊接流程与数据采集正常执行"));
@@ -1812,13 +2040,25 @@ namespace WindowsFormsApp1
             else
             {
                 bool plcConnected = S7PlcHelper.IsConnected();
-                rows.Add(Row("PLC",
-                    string.Format("● PLC {0} {1}", _plcIp, plcConnected ? "在线" : "离线"),
-                    plcConnected ? "在线" : "离线",
+                int failures = S7PlcHelper.ConsecutiveFailures;
+
+                // 在线但连续读写出错时标黄：连接还在，数据可能不可信，现场需要排查
+                StatusLevel plcLevel = !plcConnected
+                    ? StatusLevel.Bad
+                    : (failures > 0 ? StatusLevel.Warn : StatusLevel.Ok);
+
+                string plcBar = !plcConnected
+                    ? string.Format("● PLC {0} 离线", _plcIp)
+                    : (failures > 0
+                        ? string.Format("● PLC {0} 在线（{1} 次连续失败）", _plcIp, failures)
+                        : string.Format("● PLC {0} 在线", _plcIp));
+
+                rows.Add(Row("PLC", plcBar,
+                    !plcConnected ? "离线" : (failures > 0 ? "在线·通讯异常" : "在线"),
                     string.Format("{0}  Rack={1} Slot={2}", _plcIp, _plcRack, _plcSlot),
-                    plcConnected ? StatusLevel.Ok : StatusLevel.Bad,
-                    string.Format("S7 连接：{0}:{1}，机架 {2} / 槽号 {3}，CPU 型号代码 {4}",
-                        _plcIp, cfg.PlcPort, _plcRack, _plcSlot, _plcCpu)));
+                    plcLevel,
+                    string.Format("S7 连接：{0}:{1}，机架 {2} / 槽号 {3}，CPU 型号代码 {4}，超时 {5}ms\r\n{6}",
+                        _plcIp, cfg.PlcPort, _plcRack, _plcSlot, _plcCpu, PlcTimeoutMs, S7PlcHelper.Describe())));
             }
 
             // 5) 上位机 TCP 监听
@@ -2095,7 +2335,8 @@ namespace WindowsFormsApp1
                     }
                     else
                     {
-                        S7PlcHelper.Init(_plcIp, _plcRack, _plcSlot, _plcCpu);
+                        // 未运行时立即按新参数重建（含超时），页面下一次读就是新 PLC
+                        ApplyPlcEndpoint();
                         LogHelper.Info("PLC 参数已按新设置重建：" + newPlc, LogPlc);
                         notes.Add("PLC 参数已更新");
                     }
@@ -2186,7 +2427,7 @@ namespace WindowsFormsApp1
             {
                 FreeSQLHelper.Insert(new OperateLog
                 {
-                    UserName = SystemUser,
+                    UserName = PermissionManager.OperatorName,
                     Module = "生产监控",
                     Action = "启停",
                     Content = content,
@@ -2221,10 +2462,11 @@ namespace WindowsFormsApp1
                 try
                 {
                     if (S7PlcHelper.IsConnected())
-                    {
-                        S7PlcHelper.Disconnect();
-                        LogHelper.Info("PLC 已断开", LogPlc);
-                    }
+                        LogHelper.Info("退出前断开 PLC：" + S7PlcHelper.Describe(), LogPlc);
+
+                    // Disconnect 负责关 socket，Reset 再清掉连接参数与统计，保证退出前不留后台连接
+                    S7PlcHelper.Disconnect();
+                    S7PlcHelper.Reset();
                 }
                 catch (Exception ex)
                 {
@@ -2308,6 +2550,150 @@ namespace WindowsFormsApp1
 
         #endregion
 
+        #region 18. 权限控制（未登录 = 普通员工；登录后按角色等级放开）
+
+        /*
+         * 一、权限从哪来
+         *     用户在「用户登录页面 → 用户信息 → 用户注册 / 编辑资料」时选角色，
+         *     角色落在 tb_role（role_code / role_level 1~4），账号落在 tb_user.role_id。
+         *     也就是说：角色 = 权限等级，选角色就是“分配权限”。
+         *
+         * 二、权限在哪生效
+         *     判定全部收在 PermissionManager（唯一的规则表），本 region 只负责把判定结果翻译成界面：
+         *       · 顶部导航：手动操作（≥2 级）/ 系统设置（≥3 级）点下去先校验，不够就提示需要什么权限；
+         *       · 生产三键：开始 / 中断需要“生产启停”权限，停止永远可用（安全动作不受限）；
+         *       · 页面切换：ShowPage 与 FormFactory 两道门，无权页面绝不进 panel1；
+         *       · 状态栏：右侧常驻“权限：xxx”，现场一眼看出当前是什么身份在操作；
+         *       · 操作日志：操作人写当前登录账号（未登录写 system），谁开的机可追溯。
+         *
+         * 三、默认值（用户要求）
+         *     程序打开、没人登录时 = 操作员（普通员工）：
+         *       可看首页 / 监控 / 数据 / 报警 / 用户 / 资料，可开始 / 中断 / 停止、可确认报警；
+         *       手动操作与系统设置需要登录更高权限的账号，用户管理的增删改需要超级管理员。
+         *
+         * 四、刷新时机
+         *     登录成功、退出登录、账号被停用强制下线 —— 都只改 PermissionManager 并触发 Changed，
+         *     本 region 的 OnPermissionChanged 收到后调一次 ApplyPermissions 就够，不需要各处手工刷新。
+         */
+
+        #region 18.0 权限标签（状态栏右侧）
+
+        /// <summary>状态栏右侧的“权限：xxx”标签（运行时挂到 toolStrip1，不改进 Designer）</summary>
+        private ToolStripLabel _permissionLabel;
+
+        /// <summary>把权限标签挂到顶部状态栏最右侧（只挂一次）</summary>
+        private void EnsurePermissionLabel()
+        {
+            if (toolStrip1 == null || toolStrip1.IsDisposed) return;
+            if (_permissionLabel != null && _permissionLabel.Owner == toolStrip1) return;
+
+            _permissionLabel = new ToolStripLabel
+            {
+                Alignment = ToolStripItemAlignment.Right,
+                Font = new Font("微软雅黑", 9F, FontStyle.Bold),
+                DisplayStyle = ToolStripItemDisplayStyle.Text,
+                Text = "权限：操作员（未登录·默认）"
+            };
+
+            toolStrip1.Items.Add(_permissionLabel);
+            toolStrip1.PerformLayout();
+        }
+
+        /// <summary>权限标签刷新：文字 + 颜色（未登录灰、登录后按等级着色）+ 悬停说明</summary>
+        private void RefreshPermissionLabel()
+        {
+            if (_permissionLabel == null) return;
+
+            _permissionLabel.Text = PermissionManager.Describe();
+
+            if (!PermissionManager.IsLoggedIn)
+                _permissionLabel.ForeColor = ColorOf(StatusLevel.Off);
+            else if (PermissionManager.AtLeast(RoleGrade.DeviceAdmin))
+                _permissionLabel.ForeColor = ColorOf(StatusLevel.Ok);
+            else
+                _permissionLabel.ForeColor = ColorOf(StatusLevel.Warn);
+
+            _permissionLabel.ToolTipText = PermissionManager.IsLoggedIn
+                ? "当前功能由登录账号的角色等级决定；退出登录后回落为普通员工（操作员）权限"
+                : "未登录 = 普通员工（操作员）权限：可看数据、可启停、可确认报警；手动操作需工艺工程师，系统设置需设备管理员，用户管理需超级管理员";
+        }
+
+        #endregion
+
+        #region 18.1 权限 → 界面状态
+
+        /// <summary>
+        /// 把当前权限落到界面：
+        ///   ① 顶部导航按钮可用性；② 生产三键可用性；③ 状态栏权限标签；④ 当前页面是否还有权停留。
+        /// 登录 / 退出 / 启动三处调用，其余地方不要各自改按钮 Enabled。
+        /// </summary>
+        private void ApplyPermissions()
+        {
+            if (IsDisposed || Disposing) return;
+
+            /*
+             * ① 导航按钮的可用性这里刻意不改：
+             *    WinForms 里 Enabled=false 的按钮点不动，也不会弹提示，现场只会觉得“按钮坏了”。
+             *    所以导航按钮始终可点，真正的拦阻放在 ShowPage 与 FormFactory 两道门上，
+             *    点下去会明确告诉用户“需要什么权限、当前是什么权限”。
+             */
+
+            // ② 三键：由状态机统一算一次（权限在 Click 入口拦，见 UpdateStartButtons 的说明）
+            UpdateStartButtons();
+
+            // ③ 状态栏权限标签
+            EnsurePermissionLabel();
+            RefreshPermissionLabel();
+
+            // ④ 已经停在无权页面（典型场景：进入手动操作页后退出登录）→ 退回首页
+            Type shown = ShownTopPageType();
+            if (shown != null && !PermissionManager.CanOpenPage(shown))
+            {
+                LogHelper.Info("权限变化：当前页面 " + shown.Name + " 已无权访问，自动退回首页", LogPage);
+                ShowPage(HomePage);
+            }
+        }
+
+        /// <summary>panel1 里当前承载的一级页面类型（没页面时返回 null）</summary>
+        private Type ShownTopPageType()
+        {
+            if (panel1 == null || panel1.IsDisposed) return null;
+
+            foreach (Control child in panel1.Controls)
+            {
+                if (child != null && !child.IsDisposed) return child.GetType();
+            }
+
+            return null;
+        }
+
+        /// <summary>权限变化回调（可能来自任意线程，统一切回 UI 线程）</summary>
+        private void OnPermissionChanged(object sender, EventArgs e)
+        {
+            RunOnUi(delegate
+            {
+                ApplyPermissions();
+                LogHelper.Info("权限已更新：" + PermissionManager.Describe(), LogPage);
+            });
+        }
+
+        /// <summary>
+        /// 业务动作前的权限校验：通过返回 true；不通过弹一次提示并返回 false。
+        /// 供三键与「17. 供页面调用的控制接口」共用，保证按钮置灰之外还有第二道保护。
+        /// </summary>
+        private bool EnsurePermission(PermissionKey key)
+        {
+            if (PermissionManager.Can(key)) return true;
+
+            MessageBox.Show(PermissionManager.DenyText(key), "权限不足",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+
+        #endregion
+
+        #endregion
+
         #region 17. 供页面调用的控制接口（首页“通讯助手”等）
 
         /*
@@ -2324,13 +2710,34 @@ namespace WindowsFormsApp1
         /// <summary>MQTT 是否被手动断开</summary>
         public bool MqttStopped { get { return _mqttStopped; } }
 
-        /// <summary>等价于点击顶部「开始」：内部已做重入保护，运行中/连接中调用会被忽略</summary>
+        /// <summary>
+        /// 等价于点击顶部「开始」：已中断时等价于「继续」，其余情况等价于「开始」。
+        /// 内部已做重入保护，运行中 / 连接中调用会被忽略。
+        /// </summary>
         public void RequestStartProduction()
         {
+            // 权限：页面上的等价按钮也要过同一道门
+            if (!EnsurePermission(PermissionKey.ProductionControl)) return;
+
+            // 中断态说明设备已经在运行，页面上的“开始生产”就是恢复生产，不是重新连接
+            if (_isPaused)
+            {
+                ResumeProduction();
+                return;
+            }
+
             Startbutton_Click(this, EventArgs.Empty);
         }
 
-        /// <summary>等价于点击顶部「停止」：连接中则取消连接，运行中则停止生产</summary>
+        /// <summary>等价于点击顶部「中断」：运行中 ←→ 已中断</summary>
+        public void RequestPauseProduction()
+        {
+            if (!EnsurePermission(PermissionKey.ProductionControl)) return;
+
+            Pausebutton_Click(this, EventArgs.Empty);
+        }
+
+        /// <summary>等价于点击顶部「停止」：连接中则取消连接，运行中 / 已中断则停止生产</summary>
         public void RequestStopProduction()
         {
             Stopbutton_Click(this, EventArgs.Empty);

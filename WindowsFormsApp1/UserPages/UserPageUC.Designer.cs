@@ -1,4 +1,4 @@
-namespace WindowsFormsApp1.UserPages
+﻿namespace WindowsFormsApp1.UserPages
 {
     partial class UserPageUC
     {
@@ -46,15 +46,19 @@ namespace WindowsFormsApp1.UserPages
             // 
             this.splitContainer1.Panel1.Controls.Add(this.UserInformitionUCbutton);
             this.splitContainer1.Panel1.Controls.Add(this.FingerprintEnrollmentUCbutton);
-            this.splitContainer1.Size = new System.Drawing.Size(1746, 771);
-            this.splitContainer1.SplitterDistance = 197;
+            this.splitContainer1.FixedPanel = System.Windows.Forms.FixedPanel.Panel1;
+            this.splitContainer1.Panel1.AutoScroll = true;
+            this.splitContainer1.Panel1MinSize = 196;
+            this.splitContainer1.Panel2MinSize = 320;
+            this.splitContainer1.Size = new System.Drawing.Size(1400, 800);
+            this.splitContainer1.SplitterDistance = 196;
             this.splitContainer1.TabIndex = 1;
             // 
             // UserInformitionUCbutton
             // 
-            this.UserInformitionUCbutton.Location = new System.Drawing.Point(5, 79);
+            this.UserInformitionUCbutton.Location = new System.Drawing.Point(4, 79);
             this.UserInformitionUCbutton.Name = "UserInformitionUCbutton";
-            this.UserInformitionUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.UserInformitionUCbutton.Size = new System.Drawing.Size(172, 61);
             this.UserInformitionUCbutton.TabIndex = 1;
             this.UserInformitionUCbutton.Text = "用户信息";
             this.UserInformitionUCbutton.UseVisualStyleBackColor = true;
@@ -63,18 +67,17 @@ namespace WindowsFormsApp1.UserPages
             // 
             this.FingerprintEnrollmentUCbutton.Location = new System.Drawing.Point(4, 3);
             this.FingerprintEnrollmentUCbutton.Name = "FingerprintEnrollmentUCbutton";
-            this.FingerprintEnrollmentUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.FingerprintEnrollmentUCbutton.Size = new System.Drawing.Size(172, 61);
             this.FingerprintEnrollmentUCbutton.TabIndex = 0;
             this.FingerprintEnrollmentUCbutton.Text = "指纹登记";
             this.FingerprintEnrollmentUCbutton.UseVisualStyleBackColor = true;
             // 
             // UserPageUC
             // 
-            this.AutoScaleDimensions = new System.Drawing.SizeF(6F, 12F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.None;
             this.Controls.Add(this.splitContainer1);
             this.Name = "UserPageUC";
-            this.Size = new System.Drawing.Size(1746, 771);
+            this.Size = new System.Drawing.Size(1400, 800);
             this.splitContainer1.Panel1.ResumeLayout(false);
             ((System.ComponentModel.ISupportInitialize)(this.splitContainer1)).EndInit();
             this.splitContainer1.ResumeLayout(false);

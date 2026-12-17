@@ -93,6 +93,7 @@
             this.splitContainer1.Panel1.Controls.Add(this.btnProjectIntro);
             this.splitContainer1.Panel1.Controls.Add(this.lblTitle);
             this.splitContainer1.Panel1MinSize = 200;
+            this.splitContainer1.FixedPanel = System.Windows.Forms.FixedPanel.Panel1;
             // 
             // splitContainer1.Panel2
             // 
@@ -100,7 +101,7 @@
             this.splitContainer1.Panel2.Controls.Add(this.toolStrip1);
             this.splitContainer1.Panel2.Controls.Add(this.statusStrip1);
             this.splitContainer1.Panel2MinSize = 300;
-            this.splitContainer1.Size = new System.Drawing.Size(1100, 640);
+            this.splitContainer1.Size = new System.Drawing.Size(1400, 800);
             this.splitContainer1.SplitterDistance = 360;
             this.splitContainer1.SplitterWidth = 7;
             this.splitContainer1.TabIndex = 0;
@@ -117,7 +118,7 @@
             this.listView1.FullRowSelect = true;
             this.listView1.GridLines = true;
             this.listView1.HideSelection = false;
-            this.listView1.Location = new System.Drawing.Point(0, 124);
+            this.listView1.Location = new System.Drawing.Point(4, 124);
             this.listView1.MultiSelect = false;
             this.listView1.Name = "listView1";
             this.listView1.ShowItemToolTips = true;
@@ -152,7 +153,7 @@
             // 
             this.lblCount.Dock = System.Windows.Forms.DockStyle.Bottom;
             this.lblCount.Font = new System.Drawing.Font("微软雅黑", 9F);
-            this.lblCount.Location = new System.Drawing.Point(0, 612);
+            this.lblCount.Location = new System.Drawing.Point(4, 612);
             this.lblCount.Name = "lblCount";
             this.lblCount.Padding = new System.Windows.Forms.Padding(8, 0, 0, 0);
             this.lblCount.Size = new System.Drawing.Size(360, 28);
@@ -165,7 +166,7 @@
             this.panelSearch.Controls.Add(this.txtSearch);
             this.panelSearch.Controls.Add(this.lblSearchTip);
             this.panelSearch.Dock = System.Windows.Forms.DockStyle.Top;
-            this.panelSearch.Location = new System.Drawing.Point(0, 88);
+            this.panelSearch.Location = new System.Drawing.Point(4, 88);
             this.panelSearch.Name = "panelSearch";
             this.panelSearch.Padding = new System.Windows.Forms.Padding(8, 6, 8, 6);
             this.panelSearch.Size = new System.Drawing.Size(360, 36);
@@ -195,7 +196,7 @@
             // 
             this.btnProjectIntro.Dock = System.Windows.Forms.DockStyle.Top;
             this.btnProjectIntro.Font = new System.Drawing.Font("微软雅黑", 9F);
-            this.btnProjectIntro.Location = new System.Drawing.Point(0, 44);
+            this.btnProjectIntro.Location = new System.Drawing.Point(4, 44);
             this.btnProjectIntro.Name = "btnProjectIntro";
             this.btnProjectIntro.Size = new System.Drawing.Size(360, 44);
             this.btnProjectIntro.TabIndex = 1;
@@ -206,7 +207,7 @@
             // 
             this.lblTitle.Dock = System.Windows.Forms.DockStyle.Top;
             this.lblTitle.Font = new System.Drawing.Font("微软雅黑", 11F, System.Drawing.FontStyle.Bold);
-            this.lblTitle.Location = new System.Drawing.Point(0, 0);
+            this.lblTitle.Location = new System.Drawing.Point(4, 0);
             this.lblTitle.Name = "lblTitle";
             this.lblTitle.Padding = new System.Windows.Forms.Padding(8, 0, 0, 0);
             this.lblTitle.Size = new System.Drawing.Size(360, 44);
@@ -487,7 +488,7 @@
             this.Controls.Add(this.splitContainer1);
             this.Font = new System.Drawing.Font("微软雅黑", 9F);
             this.Name = "IntroductionPageUC";
-            this.Size = new System.Drawing.Size(1100, 640);
+            this.Size = new System.Drawing.Size(1400, 800);
             this.splitContainer1.Panel1.ResumeLayout(false);
             this.splitContainer1.Panel2.ResumeLayout(false);
             this.splitContainer1.Panel2.PerformLayout();

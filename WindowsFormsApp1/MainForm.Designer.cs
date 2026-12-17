@@ -162,7 +162,7 @@ namespace WindowsFormsApp1
             this.Pausebutton.Name = "Pausebutton";
             this.Pausebutton.Size = new System.Drawing.Size(144, 114);
             this.Pausebutton.TabIndex = 9;
-            this.Pausebutton.Text = "暂停";
+            this.Pausebutton.Text = "中断";
             this.Pausebutton.UseVisualStyleBackColor = true;
             // 
             // panel1

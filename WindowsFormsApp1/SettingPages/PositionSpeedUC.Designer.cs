@@ -308,7 +308,7 @@ namespace WindowsFormsApp1.SettingPages
             // 
             this.btnAddAxis.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
             this.btnAddAxis.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
-            this.btnAddAxis.Location = new System.Drawing.Point(1478, 1);
+            this.btnAddAxis.Location = new System.Drawing.Point(814, 1);
             this.btnAddAxis.Name = "btnAddAxis";
             this.btnAddAxis.Size = new System.Drawing.Size(92, 27);
             this.btnAddAxis.TabIndex = 0;
@@ -319,7 +319,7 @@ namespace WindowsFormsApp1.SettingPages
             // 
             this.btnDelAxis.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
             this.btnDelAxis.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
-            this.btnDelAxis.Location = new System.Drawing.Point(1576, 1);
+            this.btnDelAxis.Location = new System.Drawing.Point(914, 1);
             this.btnDelAxis.Name = "btnDelAxis";
             this.btnDelAxis.Size = new System.Drawing.Size(92, 27);
             this.btnDelAxis.TabIndex = 1;

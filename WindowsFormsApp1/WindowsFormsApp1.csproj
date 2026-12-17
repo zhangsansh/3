@@ -129,6 +129,8 @@
     <Compile Include="Framework\SubPageBase.cs">
       <SubType>UserControl</SubType>
     </Compile>
+    <Compile Include="Framework\PermissionManager.cs" />
+    <Compile Include="Framework\AppSession.cs" />
     <Compile Include="HomePages\HomeMainUC.cs">
       <SubType>UserControl</SubType>
     </Compile>
@@ -451,6 +453,9 @@
     </EmbeddedResource>
     <EmbeddedResource Include="UserPages\FingerprintEnrollmentUC.resx">
       <DependentUpon>FingerprintEnrollmentUC.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="UserPages\UserInformationUC.resx">
+      <DependentUpon>UserInformationUC.cs</DependentUpon>
     </EmbeddedResource>
     <EmbeddedResource Include="UserPages\UserPageUC.resx">
       <DependentUpon>UserPageUC.cs</DependentUpon>

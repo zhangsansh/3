@@ -1,4 +1,4 @@
-namespace WindowsFormsApp1
+﻿namespace WindowsFormsApp1
 {
     partial class SettingPageUC
     {
@@ -67,24 +67,28 @@ namespace WindowsFormsApp1
             // 
             this.splitContainer1.Panel2.Controls.Add(this.panel2);
             this.splitContainer1.Panel2.Controls.Add(this.panel1);
-            this.splitContainer1.Size = new System.Drawing.Size(1746, 771);
-            this.splitContainer1.SplitterDistance = 197;
+            this.splitContainer1.FixedPanel = System.Windows.Forms.FixedPanel.Panel1;
+            this.splitContainer1.Panel1.AutoScroll = true;
+            this.splitContainer1.Panel1MinSize = 196;
+            this.splitContainer1.Panel2MinSize = 320;
+            this.splitContainer1.Size = new System.Drawing.Size(1400, 800);
+            this.splitContainer1.SplitterDistance = 196;
             this.splitContainer1.TabIndex = 1;
             // 
             // CloudAIJudgmentUCbutton
             // 
             this.CloudAIJudgmentUCbutton.Location = new System.Drawing.Point(4, 459);
             this.CloudAIJudgmentUCbutton.Name = "CloudAIJudgmentUCbutton";
-            this.CloudAIJudgmentUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.CloudAIJudgmentUCbutton.Size = new System.Drawing.Size(172, 61);
             this.CloudAIJudgmentUCbutton.TabIndex = 6;
             this.CloudAIJudgmentUCbutton.Text = "云智判";
             this.CloudAIJudgmentUCbutton.UseVisualStyleBackColor = true;
             // 
             // ProcessParametersUCbutton
             // 
-            this.ProcessParametersUCbutton.Location = new System.Drawing.Point(5, 383);
+            this.ProcessParametersUCbutton.Location = new System.Drawing.Point(4, 383);
             this.ProcessParametersUCbutton.Name = "ProcessParametersUCbutton";
-            this.ProcessParametersUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.ProcessParametersUCbutton.Size = new System.Drawing.Size(172, 61);
             this.ProcessParametersUCbutton.TabIndex = 5;
             this.ProcessParametersUCbutton.Text = "工艺参数";
             this.ProcessParametersUCbutton.UseVisualStyleBackColor = true;
@@ -93,34 +97,34 @@ namespace WindowsFormsApp1
             // 
             this.FilmNumberSettingsUCbutton.Location = new System.Drawing.Point(4, 307);
             this.FilmNumberSettingsUCbutton.Name = "FilmNumberSettingsUCbutton";
-            this.FilmNumberSettingsUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.FilmNumberSettingsUCbutton.Size = new System.Drawing.Size(172, 61);
             this.FilmNumberSettingsUCbutton.TabIndex = 4;
             this.FilmNumberSettingsUCbutton.Text = "膜号设置";
             this.FilmNumberSettingsUCbutton.UseVisualStyleBackColor = true;
             // 
             // UploadSettingsUCbutton
             // 
-            this.UploadSettingsUCbutton.Location = new System.Drawing.Point(5, 231);
+            this.UploadSettingsUCbutton.Location = new System.Drawing.Point(4, 231);
             this.UploadSettingsUCbutton.Name = "UploadSettingsUCbutton";
-            this.UploadSettingsUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.UploadSettingsUCbutton.Size = new System.Drawing.Size(172, 61);
             this.UploadSettingsUCbutton.TabIndex = 3;
             this.UploadSettingsUCbutton.Text = "上传设置";
             this.UploadSettingsUCbutton.UseVisualStyleBackColor = true;
             // 
             // CommunicationSettingsUCbutton
             // 
-            this.CommunicationSettingsUCbutton.Location = new System.Drawing.Point(1, 155);
+            this.CommunicationSettingsUCbutton.Location = new System.Drawing.Point(4, 155);
             this.CommunicationSettingsUCbutton.Name = "CommunicationSettingsUCbutton";
-            this.CommunicationSettingsUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.CommunicationSettingsUCbutton.Size = new System.Drawing.Size(172, 61);
             this.CommunicationSettingsUCbutton.TabIndex = 2;
             this.CommunicationSettingsUCbutton.Text = "通讯设置";
             this.CommunicationSettingsUCbutton.UseVisualStyleBackColor = true;
             // 
             // TimeSettingsUCbutton
             // 
-            this.TimeSettingsUCbutton.Location = new System.Drawing.Point(5, 79);
+            this.TimeSettingsUCbutton.Location = new System.Drawing.Point(4, 79);
             this.TimeSettingsUCbutton.Name = "TimeSettingsUCbutton";
-            this.TimeSettingsUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.TimeSettingsUCbutton.Size = new System.Drawing.Size(172, 61);
             this.TimeSettingsUCbutton.TabIndex = 1;
             this.TimeSettingsUCbutton.Text = "时间设置";
             this.TimeSettingsUCbutton.UseVisualStyleBackColor = true;
@@ -129,7 +133,7 @@ namespace WindowsFormsApp1
             // 
             this.PositionSpeedUCbutton.Location = new System.Drawing.Point(4, 3);
             this.PositionSpeedUCbutton.Name = "PositionSpeedUCbutton";
-            this.PositionSpeedUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.PositionSpeedUCbutton.Size = new System.Drawing.Size(172, 61);
             this.PositionSpeedUCbutton.TabIndex = 0;
             this.PositionSpeedUCbutton.Text = "位置速度";
             this.PositionSpeedUCbutton.UseVisualStyleBackColor = true;
@@ -176,7 +180,7 @@ namespace WindowsFormsApp1
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.None;
             this.Controls.Add(this.splitContainer1);
             this.Name = "SettingPageUC";
-            this.Size = new System.Drawing.Size(1746, 771);
+            this.Size = new System.Drawing.Size(1400, 800);
             this.splitContainer1.Panel1.ResumeLayout(false);
             this.splitContainer1.Panel2.ResumeLayout(false);
             ((System.ComponentModel.ISupportInitialize)(this.splitContainer1)).EndInit();

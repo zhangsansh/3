@@ -1,4 +1,4 @@
-namespace WindowsFormsApp1.OperationPages
+﻿namespace WindowsFormsApp1.OperationPages
 {
     partial class WeldingMachineUC
     {
@@ -122,6 +122,7 @@ namespace WindowsFormsApp1.OperationPages
             this.panelTop.Controls.Add(this.buttonRefresh);
             this.panelTop.Controls.Add(this.buttonStopAll);
             this.panelTop.Controls.Add(this.buttonAlarmReset);
+            this.panelTop.AutoScroll = true;
             this.panelTop.Dock = System.Windows.Forms.DockStyle.Top;
             this.panelTop.Location = new System.Drawing.Point(12, 8);
             this.panelTop.Name = "panelTop";

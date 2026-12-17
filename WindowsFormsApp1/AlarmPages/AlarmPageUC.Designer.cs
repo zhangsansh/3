@@ -1,4 +1,4 @@
-namespace WindowsFormsApp1.AlarmPages
+﻿namespace WindowsFormsApp1.AlarmPages
 {
     partial class AlarmPageUC
     {
@@ -52,42 +52,46 @@ namespace WindowsFormsApp1.AlarmPages
             this.splitContainer1.Panel1.Controls.Add(this.Top10AlarmsUCbutton);
             this.splitContainer1.Panel1.Controls.Add(this.AlarmHistoryUCbutton);
             this.splitContainer1.Panel1.Controls.Add(this.CurrentAlarmUCbutton);
-            this.splitContainer1.Size = new System.Drawing.Size(1746, 771);
-            this.splitContainer1.SplitterDistance = 197;
+            this.splitContainer1.FixedPanel = System.Windows.Forms.FixedPanel.Panel1;
+            this.splitContainer1.Panel1.AutoScroll = true;
+            this.splitContainer1.Panel1MinSize = 196;
+            this.splitContainer1.Panel2MinSize = 320;
+            this.splitContainer1.Size = new System.Drawing.Size(1400, 800);
+            this.splitContainer1.SplitterDistance = 196;
             this.splitContainer1.TabIndex = 1;
             // 
             // AlarmNavigationUCbutton
             // 
             this.AlarmNavigationUCbutton.Location = new System.Drawing.Point(4, 307);
             this.AlarmNavigationUCbutton.Name = "AlarmNavigationUCbutton";
-            this.AlarmNavigationUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.AlarmNavigationUCbutton.Size = new System.Drawing.Size(172, 61);
             this.AlarmNavigationUCbutton.TabIndex = 9;
             this.AlarmNavigationUCbutton.Text = "报警导航";
             this.AlarmNavigationUCbutton.UseVisualStyleBackColor = true;
             // 
             // OperationLogbutton
             // 
-            this.OperationLogbutton.Location = new System.Drawing.Point(5, 231);
+            this.OperationLogbutton.Location = new System.Drawing.Point(4, 231);
             this.OperationLogbutton.Name = "OperationLogbutton";
-            this.OperationLogbutton.Size = new System.Drawing.Size(190, 61);
+            this.OperationLogbutton.Size = new System.Drawing.Size(172, 61);
             this.OperationLogbutton.TabIndex = 8;
             this.OperationLogbutton.Text = "操作日志";
             this.OperationLogbutton.UseVisualStyleBackColor = true;
             // 
             // Top10AlarmsUCbutton
             // 
-            this.Top10AlarmsUCbutton.Location = new System.Drawing.Point(1, 155);
+            this.Top10AlarmsUCbutton.Location = new System.Drawing.Point(4, 155);
             this.Top10AlarmsUCbutton.Name = "Top10AlarmsUCbutton";
-            this.Top10AlarmsUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.Top10AlarmsUCbutton.Size = new System.Drawing.Size(172, 61);
             this.Top10AlarmsUCbutton.TabIndex = 7;
             this.Top10AlarmsUCbutton.Text = "报警TOP10";
             this.Top10AlarmsUCbutton.UseVisualStyleBackColor = true;
             // 
             // AlarmHistoryUCbutton
             // 
-            this.AlarmHistoryUCbutton.Location = new System.Drawing.Point(5, 79);
+            this.AlarmHistoryUCbutton.Location = new System.Drawing.Point(4, 79);
             this.AlarmHistoryUCbutton.Name = "AlarmHistoryUCbutton";
-            this.AlarmHistoryUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.AlarmHistoryUCbutton.Size = new System.Drawing.Size(172, 61);
             this.AlarmHistoryUCbutton.TabIndex = 6;
             this.AlarmHistoryUCbutton.Text = "报警历史";
             this.AlarmHistoryUCbutton.UseVisualStyleBackColor = true;
@@ -96,18 +100,17 @@ namespace WindowsFormsApp1.AlarmPages
             // 
             this.CurrentAlarmUCbutton.Location = new System.Drawing.Point(4, 3);
             this.CurrentAlarmUCbutton.Name = "CurrentAlarmUCbutton";
-            this.CurrentAlarmUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.CurrentAlarmUCbutton.Size = new System.Drawing.Size(172, 61);
             this.CurrentAlarmUCbutton.TabIndex = 5;
             this.CurrentAlarmUCbutton.Text = "当前报警";
             this.CurrentAlarmUCbutton.UseVisualStyleBackColor = true;
             // 
             // AlarmPageUC
             // 
-            this.AutoScaleDimensions = new System.Drawing.SizeF(6F, 12F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.None;
             this.Controls.Add(this.splitContainer1);
             this.Name = "AlarmPageUC";
-            this.Size = new System.Drawing.Size(1746, 771);
+            this.Size = new System.Drawing.Size(1400, 800);
             this.splitContainer1.Panel1.ResumeLayout(false);
             ((System.ComponentModel.ISupportInitialize)(this.splitContainer1)).EndInit();
             this.splitContainer1.ResumeLayout(false);

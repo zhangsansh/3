@@ -1,4 +1,4 @@
-namespace WindowsFormsApp1.MonitoringPages
+﻿namespace WindowsFormsApp1.MonitoringPages
 {
     partial class MonitionPageUC
     {
@@ -46,15 +46,19 @@ namespace WindowsFormsApp1.MonitoringPages
             // 
             this.splitContainer1.Panel1.Controls.Add(this.OutputMonitoringbutton);
             this.splitContainer1.Panel1.Controls.Add(this.InputMonitoringUCbutton);
-            this.splitContainer1.Size = new System.Drawing.Size(1746, 771);
-            this.splitContainer1.SplitterDistance = 197;
+            this.splitContainer1.FixedPanel = System.Windows.Forms.FixedPanel.Panel1;
+            this.splitContainer1.Panel1.AutoScroll = true;
+            this.splitContainer1.Panel1MinSize = 196;
+            this.splitContainer1.Panel2MinSize = 320;
+            this.splitContainer1.Size = new System.Drawing.Size(1400, 800);
+            this.splitContainer1.SplitterDistance = 196;
             this.splitContainer1.TabIndex = 1;
             // 
             // OutputMonitoringbutton
             // 
-            this.OutputMonitoringbutton.Location = new System.Drawing.Point(5, 79);
+            this.OutputMonitoringbutton.Location = new System.Drawing.Point(4, 79);
             this.OutputMonitoringbutton.Name = "OutputMonitoringbutton";
-            this.OutputMonitoringbutton.Size = new System.Drawing.Size(190, 61);
+            this.OutputMonitoringbutton.Size = new System.Drawing.Size(172, 61);
             this.OutputMonitoringbutton.TabIndex = 1;
             this.OutputMonitoringbutton.Text = "输出监控";
             this.OutputMonitoringbutton.UseVisualStyleBackColor = true;
@@ -63,18 +67,17 @@ namespace WindowsFormsApp1.MonitoringPages
             // 
             this.InputMonitoringUCbutton.Location = new System.Drawing.Point(4, 3);
             this.InputMonitoringUCbutton.Name = "InputMonitoringUCbutton";
-            this.InputMonitoringUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.InputMonitoringUCbutton.Size = new System.Drawing.Size(172, 61);
             this.InputMonitoringUCbutton.TabIndex = 0;
             this.InputMonitoringUCbutton.Text = "输入监控";
             this.InputMonitoringUCbutton.UseVisualStyleBackColor = true;
             // 
             // MonitionPageUC
             // 
-            this.AutoScaleDimensions = new System.Drawing.SizeF(6F, 12F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.None;
             this.Controls.Add(this.splitContainer1);
             this.Name = "MonitionPageUC";
-            this.Size = new System.Drawing.Size(1746, 771);
+            this.Size = new System.Drawing.Size(1400, 800);
             this.splitContainer1.Panel1.ResumeLayout(false);
             ((System.ComponentModel.ISupportInitialize)(this.splitContainer1)).EndInit();
             this.splitContainer1.ResumeLayout(false);

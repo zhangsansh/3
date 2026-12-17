@@ -1,4 +1,4 @@
-namespace WindowsFormsApp1.DataPages
+﻿namespace WindowsFormsApp1.DataPages
 {
     partial class DataPageUC
     {
@@ -60,33 +60,37 @@ namespace WindowsFormsApp1.DataPages
             this.splitContainer1.Panel1.Controls.Add(this.TimeStatisticsUCbutton);
             this.splitContainer1.Panel1.Controls.Add(this.MaterialScrapStatisticsUCbutton);
             this.splitContainer1.Panel1.Controls.Add(this.OutputStatisticsUCbutton);
-            this.splitContainer1.Size = new System.Drawing.Size(1746, 771);
-            this.splitContainer1.SplitterDistance = 197;
+            this.splitContainer1.FixedPanel = System.Windows.Forms.FixedPanel.Panel1;
+            this.splitContainer1.Panel1.AutoScroll = true;
+            this.splitContainer1.Panel1MinSize = 196;
+            this.splitContainer1.Panel2MinSize = 320;
+            this.splitContainer1.Size = new System.Drawing.Size(1400, 800);
+            this.splitContainer1.SplitterDistance = 196;
             this.splitContainer1.TabIndex = 1;
             // 
             // EnergySavingStatisticsUCbutton
             // 
-            this.EnergySavingStatisticsUCbutton.Location = new System.Drawing.Point(5, 611);
+            this.EnergySavingStatisticsUCbutton.Location = new System.Drawing.Point(4, 611);
             this.EnergySavingStatisticsUCbutton.Name = "EnergySavingStatisticsUCbutton";
-            this.EnergySavingStatisticsUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.EnergySavingStatisticsUCbutton.Size = new System.Drawing.Size(172, 61);
             this.EnergySavingStatisticsUCbutton.TabIndex = 31;
             this.EnergySavingStatisticsUCbutton.Text = "节能统计";
             this.EnergySavingStatisticsUCbutton.UseVisualStyleBackColor = true;
             // 
             // VisionCPKUCbutton
             // 
-            this.VisionCPKUCbutton.Location = new System.Drawing.Point(1, 535);
+            this.VisionCPKUCbutton.Location = new System.Drawing.Point(4, 535);
             this.VisionCPKUCbutton.Name = "VisionCPKUCbutton";
-            this.VisionCPKUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.VisionCPKUCbutton.Size = new System.Drawing.Size(172, 61);
             this.VisionCPKUCbutton.TabIndex = 30;
             this.VisionCPKUCbutton.Text = "视觉CPK";
             this.VisionCPKUCbutton.UseVisualStyleBackColor = true;
             // 
             // HistoricalStatisticsUCbutton
             // 
-            this.HistoricalStatisticsUCbutton.Location = new System.Drawing.Point(5, 459);
+            this.HistoricalStatisticsUCbutton.Location = new System.Drawing.Point(4, 459);
             this.HistoricalStatisticsUCbutton.Name = "HistoricalStatisticsUCbutton";
-            this.HistoricalStatisticsUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.HistoricalStatisticsUCbutton.Size = new System.Drawing.Size(172, 61);
             this.HistoricalStatisticsUCbutton.TabIndex = 29;
             this.HistoricalStatisticsUCbutton.Text = "历史统计";
             this.HistoricalStatisticsUCbutton.UseVisualStyleBackColor = true;
@@ -95,7 +99,7 @@ namespace WindowsFormsApp1.DataPages
             // 
             this.CylinderStatisticsUCbutton.Location = new System.Drawing.Point(4, 383);
             this.CylinderStatisticsUCbutton.Name = "CylinderStatisticsUCbutton";
-            this.CylinderStatisticsUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.CylinderStatisticsUCbutton.Size = new System.Drawing.Size(172, 61);
             this.CylinderStatisticsUCbutton.TabIndex = 28;
             this.CylinderStatisticsUCbutton.Text = "气缸统计";
             this.CylinderStatisticsUCbutton.UseVisualStyleBackColor = true;
@@ -104,34 +108,34 @@ namespace WindowsFormsApp1.DataPages
             // 
             this.FixtureStatisticsUCbutton.Location = new System.Drawing.Point(4, 307);
             this.FixtureStatisticsUCbutton.Name = "FixtureStatisticsUCbutton";
-            this.FixtureStatisticsUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.FixtureStatisticsUCbutton.Size = new System.Drawing.Size(172, 61);
             this.FixtureStatisticsUCbutton.TabIndex = 27;
             this.FixtureStatisticsUCbutton.Text = "治具统计";
             this.FixtureStatisticsUCbutton.UseVisualStyleBackColor = true;
             // 
             // OEEChartUCbutton
             // 
-            this.OEEChartUCbutton.Location = new System.Drawing.Point(5, 231);
+            this.OEEChartUCbutton.Location = new System.Drawing.Point(4, 231);
             this.OEEChartUCbutton.Name = "OEEChartUCbutton";
-            this.OEEChartUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.OEEChartUCbutton.Size = new System.Drawing.Size(172, 61);
             this.OEEChartUCbutton.TabIndex = 26;
             this.OEEChartUCbutton.Text = "OEE图表";
             this.OEEChartUCbutton.UseVisualStyleBackColor = true;
             // 
             // TimeStatisticsUCbutton
             // 
-            this.TimeStatisticsUCbutton.Location = new System.Drawing.Point(1, 155);
+            this.TimeStatisticsUCbutton.Location = new System.Drawing.Point(4, 155);
             this.TimeStatisticsUCbutton.Name = "TimeStatisticsUCbutton";
-            this.TimeStatisticsUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.TimeStatisticsUCbutton.Size = new System.Drawing.Size(172, 61);
             this.TimeStatisticsUCbutton.TabIndex = 25;
             this.TimeStatisticsUCbutton.Text = "时间统计";
             this.TimeStatisticsUCbutton.UseVisualStyleBackColor = true;
             // 
             // MaterialScrapStatisticsUCbutton
             // 
-            this.MaterialScrapStatisticsUCbutton.Location = new System.Drawing.Point(5, 79);
+            this.MaterialScrapStatisticsUCbutton.Location = new System.Drawing.Point(4, 79);
             this.MaterialScrapStatisticsUCbutton.Name = "MaterialScrapStatisticsUCbutton";
-            this.MaterialScrapStatisticsUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.MaterialScrapStatisticsUCbutton.Size = new System.Drawing.Size(172, 61);
             this.MaterialScrapStatisticsUCbutton.TabIndex = 24;
             this.MaterialScrapStatisticsUCbutton.Text = "抛料统计";
             this.MaterialScrapStatisticsUCbutton.UseVisualStyleBackColor = true;
@@ -140,18 +144,17 @@ namespace WindowsFormsApp1.DataPages
             // 
             this.OutputStatisticsUCbutton.Location = new System.Drawing.Point(4, 3);
             this.OutputStatisticsUCbutton.Name = "OutputStatisticsUCbutton";
-            this.OutputStatisticsUCbutton.Size = new System.Drawing.Size(190, 61);
+            this.OutputStatisticsUCbutton.Size = new System.Drawing.Size(172, 61);
             this.OutputStatisticsUCbutton.TabIndex = 23;
             this.OutputStatisticsUCbutton.Text = "产能统计";
             this.OutputStatisticsUCbutton.UseVisualStyleBackColor = true;
             // 
             // DataPageUC
             // 
-            this.AutoScaleDimensions = new System.Drawing.SizeF(6F, 12F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.None;
             this.Controls.Add(this.splitContainer1);
             this.Name = "DataPageUC";
-            this.Size = new System.Drawing.Size(1746, 771);
+            this.Size = new System.Drawing.Size(1400, 800);
             this.splitContainer1.Panel1.ResumeLayout(false);
             ((System.ComponentModel.ISupportInitialize)(this.splitContainer1)).EndInit();
             this.splitContainer1.ResumeLayout(false);

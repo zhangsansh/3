@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Drawing;
 using System.Windows.Forms;
+using WindowsFormsApp1.Framework;
 
 #region 使用说明
 /*
@@ -216,6 +217,13 @@ namespace WindowsFormsApp1
             if (container == null || container.IsDisposed)
                 return;
 
+            // 权限门：等级不够就不切换（容器里原来的页面原样保留），并给出统一提示
+            if (!PermissionManager.CanOpenPage(typeof(TControl)))
+            {
+                PermissionManager.NotifyDenied(typeof(TControl));
+                return;
+            }
+
             container.SuspendLayout();
             container.Controls.Clear();
 
@@ -239,6 +247,13 @@ namespace WindowsFormsApp1
                 return;
             if (instance == null || instance.IsDisposed)
                 return;
+
+            // 权限门：已创建好的实例也要过一遍（主窗体 ShowPage 走的就是这个入口）
+            if (!PermissionManager.CanOpenPage(instance.GetType()))
+            {
+                PermissionManager.NotifyDenied(instance.GetType());
+                return;
+            }
 
             container.SuspendLayout();
             container.Controls.Clear();
@@ -310,6 +325,13 @@ namespace WindowsFormsApp1
         {
             if (container == null || container.IsDisposed)
                 return;
+
+            // 权限门：与 UserControl 版一致
+            if (!PermissionManager.CanOpenPage(typeof(TForm)))
+            {
+                PermissionManager.NotifyDenied(typeof(TForm));
+                return;
+            }
 
             container.SuspendLayout();
             container.Controls.Clear();
@@ -476,6 +498,13 @@ namespace WindowsFormsApp1
         {
             if (container == null || container.IsDisposed) return null;
             if (pageType == null) return null;
+
+            // 权限门：先判权限再取单例，权限不够直接返回 null（各页面已统一按 null 处理，不会 NRE）
+            if (!PermissionManager.CanOpenPage(pageType))
+            {
+                PermissionManager.NotifyDenied(pageType);
+                return null;
+            }
 
             Control page = GetInstanceCore(pageType);
             if (page == null) return null;
