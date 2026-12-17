@@ -1,0 +1,1839 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using System.Windows.Forms;
+using Entity;
+using Helper;
+using WindowsFormsApp1.Framework;
+
+namespace WindowsFormsApp1.DataPages
+{
+    /// <summary>
+    /// 时间统计（数据统计页的“时间统计”按钮）：
+    /// 某机台某一天 24 小时的运行 / 待机 / 故障时长，及其占比与趋势。
+    ///
+    /// 数据落库（Entity.TimeStatHourRecord → tb_time_stat_record）：
+    ///   一条记录 = 某机台某一小时的计划分钟、运行分钟、待机分钟、故障分钟与次数。
+    ///   采集侧每分钟读 PLC 状态位（运行/待机/故障），滚成小时行入库；
+    ///   三个时长之和 = 计划分钟（通常 60），所以页面上的“占比”直接用这三个数算。
+    ///
+    /// 三张自绘图表各管一件事：
+    ///   1）24 小时时间构成：运行（绿）/ 待机（橙）/ 故障（红）堆叠柱，柱高就是 60 分钟，
+    ///      任何一根柱子的红段变长都一眼能看到；运行率折线走右轴（0~100%，85% 目标虚线）；
+    ///   2）时长占比环形图：当前口径（班次筛选后）的运行 / 待机 / 故障占比，中间显示运行率；
+    ///   3）白班 / 夜班对比：两条 100% 堆叠横条，段内标分钟数，右侧标运行率。
+    ///
+    /// 口径：
+    ///   - 白班 08:00-19:59，夜班 20:00-07:59（按自然日切分，与全项目一致）；
+    ///   - 运行率 = 运行分钟 / 计划分钟，目标 85%；
+    ///   - 班次筛选只影响“参与汇总与上色”的小时，24 小时图保留全部小时位置，口径外画灰。
+    ///
+    /// 生命周期：实例由 FormFactory 单例缓存，切走只是隐藏，
+    /// 所以「只做一次」的初始化放 OnPageLoaded()，「每次进来要刷新」的放 OnPageShown()；
+    /// 首次进入页面即自动查询当天数据。
+    /// </summary>
+    public partial class TimeStatisticsUC : SubPageBase
+    {
+        #region 常量与配色
+
+        /// <summary>页面日志分类（Logs\Page）</summary>
+        private const string PageLogCategory = "Page";
+
+        /// <summary>业务日志分类（Logs\Time）</summary>
+        private const string LogCategory = "Time";
+
+        private const int HoursPerDay = 24;
+        private const int DayShiftStartHour = 8;
+        private const int DayShiftEndHour = 19;
+
+        /// <summary>运行率目标（%）：KPI 卡、图上基准线都用它</summary>
+        private const double TargetUtilization = 85.0;
+
+        /// <summary>日志最多保留多少行</summary>
+        private const int MaxLogLines = 400;
+
+        /// <summary>演示数据标记（remark 字段）</summary>
+        private const string DemoRemark = "演示数据";
+
+        // 图表边距
+        private const int ChartTop = 24;
+        private const int ChartRight = 48;
+        private const int ChartBottom = 22;
+
+        private static readonly Color RunColor = Color.FromArgb(22, 163, 74);       // 运行
+        private static readonly Color StandbyColor = Color.FromArgb(245, 158, 11);  // 待机
+        private static readonly Color FaultColor = Color.FromArgb(225, 77, 67);     // 故障
+        private static readonly Color DayColor = Color.FromArgb(51, 112, 255);      // 白班
+        private static readonly Color NightColor = Color.FromArgb(110, 63, 209);    // 夜班
+        private static readonly Color RateLineColor = Color.FromArgb(37, 99, 235);  // 运行率折线
+        private static readonly Color DimColor = Color.FromArgb(226, 229, 235);     // 口径外
+        private static readonly Color AxisColor = Color.FromArgb(214, 218, 224);
+        private static readonly Color GridColor = Color.FromArgb(238, 240, 243);
+        private static readonly Color TextMuted = Color.FromArgb(130, 134, 140);
+        private static readonly Color TextFaint = Color.FromArgb(170, 174, 180);
+        private static readonly Color TextMain = Color.FromArgb(78, 82, 90);
+        private static readonly Color RowAlternate = Color.FromArgb(250, 251, 252);
+
+        /// <summary>
+        /// 小时级“待机倾向”（分钟）：0-5 点没料、8 点交接与预热、12 点午休、20 点交接夜班启动最明显
+        /// </summary>
+        private static readonly int[] StandbyBase =
+        {
+            12, 14, 16, 16, 15, 12, 8, 6,
+            10, 4, 4, 6, 18, 5, 4, 4,
+            5, 6, 8, 6, 12, 6, 8, 10
+        };
+
+        /// <summary>小时级“故障倾向”（分钟）：深夜、午休后、夜班后段设备状态最差</summary>
+        private static readonly int[] FaultBase =
+        {
+            3, 4, 6, 7, 5, 3, 2, 2,
+            2, 1, 1, 2, 4, 2, 1, 1,
+            2, 2, 3, 4, 2, 3, 4, 5
+        };
+
+        /// <summary>演示数据用的故障代码（对应现场常见的报警）</summary>
+        private static readonly string[] FaultCodes =
+        {
+            "ALM-101 气压低", "ALM-205 送丝异常", "ALM-312 焊枪碰撞",
+            "ALM-408 伺服过载", "ALM-512 温控超限"
+        };
+
+        #endregion
+
+        #region 内部类型
+
+        /// <summary>日志级别（决定日志面板里的文字颜色）</summary>
+        private enum LogLevel
+        {
+            Info,
+            Success,
+            Warn,
+            Error
+        }
+
+        /// <summary>机台下拉项</summary>
+        private sealed class DeviceItem
+        {
+            public DeviceItem(string code, string name)
+            {
+                Code = code;
+                Name = name;
+            }
+
+            public string Code { get; private set; }
+            public string Name { get; private set; }
+
+            public override string ToString()
+            {
+                return Name;
+            }
+        }
+
+        /// <summary>图例条目</summary>
+        private sealed class LegendEntry
+        {
+            public LegendEntry(string text, Color color)
+            {
+                Text = text;
+                Color = color;
+            }
+
+            public string Text { get; private set; }
+            public Color Color { get; private set; }
+        }
+
+        /// <summary>一段时间的构成（分钟），各种汇总都走它</summary>
+        private struct TimeSpan3
+        {
+            public int Planned;
+            public int Run;
+            public int Standby;
+            public int Fault;
+            public int FaultCount;
+            public int StandbyCount;
+
+            public int Used { get { return Run + Standby + Fault; } }
+
+            public double Utilization
+            {
+                get
+                {
+                    int planned = Planned > 0 ? Planned : Used;
+                    if (planned <= 0) return 0;
+
+                    double value = Run * 100.0 / planned;
+                    if (value < 0) return 0;
+                    if (value > 100) return 100;
+                    return value;
+                }
+            }
+        }
+
+        #endregion
+
+        #region 字段
+
+        private readonly List<DeviceItem> _devices = new List<DeviceItem>();
+
+        /// <summary>当前查询到的原始小时行</summary>
+        private readonly List<TimeStatHourRecord> _rows = new List<TimeStatHourRecord>();
+
+        /// <summary>按当前排序显示的副本（明细用）</summary>
+        private readonly List<TimeStatHourRecord> _view = new List<TimeStatHourRecord>();
+
+        // 24 小时聚合（班次筛选前的全量，图上看得到全部小时）
+        private readonly int[] _hourPlanned = new int[HoursPerDay];
+        private readonly int[] _hourRun = new int[HoursPerDay];
+        private readonly int[] _hourStandby = new int[HoursPerDay];
+        private readonly int[] _hourFault = new int[HoursPerDay];
+        private readonly int[] _hourFaultCount = new int[HoursPerDay];
+        private readonly int[] _hourStandbyCount = new int[HoursPerDay];
+        private readonly bool[] _hourHasData = new bool[HoursPerDay];
+
+        // 字体
+        private Font _axisFont;
+        private Font _legendFont;
+        private Font _valueFont;
+        private Font _emptyFont;
+
+        // 图表几何缓存（悬停命中测试）
+        private Rectangle _plotHour;
+        private Rectangle _plotPie;
+        private Rectangle _plotShift;
+        private float _slotHour;
+        private int _hoverHour = -1;
+
+        // 状态
+        private DateTime _date = DateTime.Today;
+        private int _shiftFilter;          // 0 全部 / 1 白班 / 2 夜班
+        private bool _fromDatabase;
+        private string _dataNote = string.Empty;
+        private bool _tableReady;
+        private bool _suppressEvents;
+
+        // 明细排序：默认按时间升序，点表头换列
+        private string _sortColumn = "colHour";
+        private bool _sortDescending;
+
+        #endregion
+
+        #region 构造与生命周期
+
+        public TimeStatisticsUC()
+        {
+            InitializeComponent();
+
+            _axisFont = new Font("微软雅黑", 8.5f);
+            _legendFont = new Font("微软雅黑", 8.5f);
+            _valueFont = new Font("微软雅黑", 8f);
+            _emptyFont = new Font("微软雅黑", 9.5f);
+
+            dtpDate.Value = _date;
+
+            _suppressEvents = true;
+            cboShift.Items.Clear();
+            cboShift.Items.Add("全部班次");
+            cboShift.Items.Add("白班");
+            cboShift.Items.Add("夜班");
+            cboShift.SelectedIndex = 0;
+            _suppressEvents = false;
+
+            btnQuery.Click += OnQueryClick;
+            btnRefresh.Click += OnRefreshClick;
+            btnDemo.Click += OnDemoClick;
+            btnExport.Click += OnExportClick;
+            btnClearLog.Click += OnClearLogClick;
+
+            dtpDate.ValueChanged += OnFilterChanged;
+            cboDevice.SelectedIndexChanged += OnFilterChanged;
+            cboShift.SelectedIndexChanged += OnShiftFilterChanged;
+
+            EnableDoubleBuffer(canvasHour);
+            EnableDoubleBuffer(canvasPie);
+            EnableDoubleBuffer(canvasShift);
+
+            canvasHour.Paint += CanvasHour_Paint;
+            canvasPie.Paint += CanvasPie_Paint;
+            canvasShift.Paint += CanvasShift_Paint;
+
+            canvasHour.MouseMove += CanvasHour_MouseMove;
+            canvasPie.MouseMove += CanvasSimple_MouseMove;
+            canvasShift.MouseMove += CanvasSimple_MouseMove;
+
+            canvasHour.MouseLeave += Canvas_MouseLeave;
+            canvasPie.MouseLeave += Canvas_MouseLeave;
+            canvasShift.MouseLeave += Canvas_MouseLeave;
+
+            toolTip1.SetToolTip(dtpDate, "统计日期（按自然日，白班 08:00-19:59）");
+            toolTip1.SetToolTip(cboShift, "班次筛选：只影响 KPI、占比与上色，24 小时图保留全部小时");
+            toolTip1.SetToolTip(btnDemo, "为所选机台生成当天 24 小时的演示时长记录（remark = 演示数据）");
+            toolTip1.SetToolTip(btnExport, "把小时明细导出为 CSV（Excel 可直接打开）");
+            toolTip1.SetToolTip(btnClearLog, "清空右侧运行日志（不影响文件日志）");
+            toolTip1.SetToolTip(canvasHour, "悬停某小时可看运行 / 待机 / 故障分钟与次数");
+            toolTip1.SetToolTip(gridDetail, "点表头排序：时间 / 班次 / 运行 / 待机 / 故障 / 运行率 / 次数");
+
+            Disposed += OnPageDisposed;
+        }
+
+        /// <summary>首次显示：建表格列、装筛选下拉（全程序只执行一次）</summary>
+        protected override void OnPageLoaded()
+        {
+            base.OnPageLoaded();
+
+            BuildGridColumns();
+            LoadDevices();
+            EnsureTable();
+
+            AppendLog(string.Format("页面初始化完成：{0} 台设备筛选，默认日期 {1:yyyy-MM-dd}", _devices.Count, _date));
+            LogHelper.Info("时间统计页初始化完成", PageLogCategory);
+        }
+
+        /// <summary>每次进入本页：自动查询当天数据（页面加载即出数）</summary>
+        protected override void OnPageShown()
+        {
+            base.OnPageShown();
+            QueryData();
+        }
+
+        private void OnPageDisposed(object sender, EventArgs e)
+        {
+            if (_axisFont != null) { _axisFont.Dispose(); _axisFont = null; }
+            if (_legendFont != null) { _legendFont.Dispose(); _legendFont = null; }
+            if (_valueFont != null) { _valueFont.Dispose(); _valueFont = null; }
+            if (_emptyFont != null) { _emptyFont.Dispose(); _emptyFont = null; }
+        }
+
+        #endregion
+
+        #region 初始化
+
+        /// <summary>明细列：时间 / 班次 / 计划 / 运行 / 待机 / 故障 / 运行率 / 次数</summary>
+        private void BuildGridColumns()
+        {
+            gridDetail.AutoGenerateColumns = false;
+            gridDetail.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+            gridDetail.Columns.Clear();
+
+            AddColumn("colHour", "时间", 70, DataGridViewContentAlignment.MiddleLeft);
+            AddColumn("colShift", "班次", 50, DataGridViewContentAlignment.MiddleCenter);
+            AddColumn("colPlanned", "计划(min)", 72, DataGridViewContentAlignment.MiddleRight);
+            AddColumn("colRun", "运行(min)", 72, DataGridViewContentAlignment.MiddleRight);
+            AddColumn("colStandby", "待机(min)", 72, DataGridViewContentAlignment.MiddleRight);
+            AddColumn("colFault", "故障(min)", 72, DataGridViewContentAlignment.MiddleRight);
+            AddColumn("colUtil", "运行率", 66, DataGridViewContentAlignment.MiddleRight);
+            AddColumn("colCount", "故障/待机(次)", 96, DataGridViewContentAlignment.MiddleRight);
+        }
+
+        private void AddColumn(string name, string header, int weight, DataGridViewContentAlignment align)
+        {
+            DataGridViewTextBoxColumn column = new DataGridViewTextBoxColumn();
+            column.Name = name;
+            column.HeaderText = header;
+            column.FillWeight = weight;
+            column.SortMode = DataGridViewColumnSortMode.Programmatic;
+            column.DefaultCellStyle.Alignment = align;
+            gridDetail.Columns.Add(column);
+        }
+
+        /// <summary>机台下拉：优先 tb_device 启用设备，库不可用 / 没记录时用演示机台</summary>
+        private void LoadDevices()
+        {
+            _devices.Clear();
+
+            if (FreeSQLHelper.IsInitialized)
+            {
+                try
+                {
+                    List<Device> list = FreeSQLHelper.GetList<Device>(d => d.Enable, d => d.Id);
+                    if (list != null)
+                    {
+                        foreach (Device device in list)
+                        {
+                            string code = string.IsNullOrWhiteSpace(device.DeviceCode)
+                                ? "DEV-" + device.Id
+                                : device.DeviceCode.Trim();
+                            string name = string.IsNullOrWhiteSpace(device.DeviceName)
+                                ? code
+                                : device.DeviceName.Trim();
+
+                            _devices.Add(new DeviceItem(code, name));
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    LogHelper.Warn("读取设备台账失败，改用演示机台：" + ex.Message, LogCategory);
+                }
+            }
+
+            if (_devices.Count == 0)
+            {
+                _devices.Add(new DeviceItem("WELD-01", "焊接机-01"));
+                _devices.Add(new DeviceItem("WELD-02", "焊接机-02"));
+                _devices.Add(new DeviceItem("WELD-03", "焊接机-03"));
+            }
+
+            _suppressEvents = true;
+
+            cboDevice.Items.Clear();
+            foreach (DeviceItem item in _devices)
+            {
+                cboDevice.Items.Add(item);
+            }
+            cboDevice.SelectedIndex = 0;
+
+            _suppressEvents = false;
+        }
+
+        /// <summary>确认 tb_time_stat_record 可用；缺表时按实体建表</summary>
+        private bool EnsureTable()
+        {
+            if (_tableReady) return true;
+            if (!FreeSQLHelper.IsInitialized) return false;
+
+            try
+            {
+                bool created = FreeSQLHelper.EnsureTable<TimeStatHourRecord>();
+                _tableReady = true;
+
+                if (created)
+                {
+                    string table = FreeSQLHelper.GetTableName(typeof(TimeStatHourRecord));
+                    AppendLog("数据库中缺少表 " + table + "，已按实体自动创建", LogLevel.Warn);
+                    LogHelper.Warn("时间统计：自动创建表 " + table, LogCategory);
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                AppendLog("检查数据表失败，本次使用内存数据：" + ex.Message, LogLevel.Warn);
+                LogHelper.Error(ex, "时间统计：检查 tb_time_stat_record 失败", LogCategory);
+                return false;
+            }
+        }
+
+        #endregion
+
+        #region 筛选事件
+
+        private void OnQueryClick(object sender, EventArgs e)
+        {
+            QueryData();
+        }
+
+        private void OnRefreshClick(object sender, EventArgs e)
+        {
+            _suppressEvents = true;
+            dtpDate.Value = DateTime.Today;
+            cboShift.SelectedIndex = 0;
+            _suppressEvents = false;
+
+            _shiftFilter = 0;
+            AppendLog("已重置筛选：今天、全部班次");
+            QueryData();
+        }
+
+        private void OnClearLogClick(object sender, EventArgs e)
+        {
+            rtbLog.Clear();
+        }
+
+        private void OnFilterChanged(object sender, EventArgs e)
+        {
+            if (_suppressEvents) return;
+            if (!IsHandleCreated) return;
+            if (cboDevice.SelectedItem == null) return;
+
+            QueryData();
+        }
+
+        /// <summary>班次切换：只重算汇总与上色，不用重新读库</summary>
+        private void OnShiftFilterChanged(object sender, EventArgs e)
+        {
+            if (_suppressEvents) return;
+
+            _shiftFilter = cboShift.SelectedIndex < 0 ? 0 : cboShift.SelectedIndex;
+
+            UpdateKpi();
+            BindDetail();
+            InvalidateCharts();
+            UpdateStatus();
+
+            AppendLog("班次口径切换为：" + Convert.ToString(cboShift.SelectedItem));
+        }
+
+        #endregion
+
+        #region 查询
+
+        /// <summary>读取数据 → 聚合 → 刷新所有区域</summary>
+        private void QueryData()
+        {
+            _date = dtpDate.Value.Date;
+
+            Cursor previous = Cursor;
+            Cursor = Cursors.WaitCursor;
+
+            try
+            {
+                _rows.Clear();
+                _fromDatabase = false;
+                _dataNote = string.Empty;
+
+                DeviceItem device = cboDevice.SelectedItem as DeviceItem;
+
+                if (EnsureTable())
+                {
+                    LoadFromDatabase(device);
+                }
+
+                if (_rows.Count == 0)
+                {
+                    BuildMemoryPreset(device);
+                }
+
+                ApplyAggregation();
+                UpdateKpi();
+                BindDetail();
+                InvalidateCharts();
+                UpdateStatus();
+
+                TimeSpan3 total = SummarizeInScope();
+
+                AppendLog(string.Format("查询完成：{0:yyyy-MM-dd} · {1} · 运行 {2} · 待机 {3} · 故障 {4} · 运行率 {5:0.0}% · {6} 条记录",
+                    _date,
+                    device == null ? "全部机台" : device.Name,
+                    FormatMinutes(total.Run), FormatMinutes(total.Standby), FormatMinutes(total.Fault),
+                    total.Utilization, _rows.Count), LogLevel.Success);
+
+                LogHelper.Info(string.Format("时间统计查询：{0:yyyy-MM-dd} {1}，运行率 {2:0.0}%",
+                    _date, device == null ? "全部机台" : device.Code, total.Utilization), LogCategory);
+            }
+            catch (Exception ex)
+            {
+                ClearView("查询失败：" + ex.Message);
+                AppendLog("查询失败：" + ex.Message, LogLevel.Error);
+                LogHelper.Error(ex, "时间统计查询失败", LogCategory);
+            }
+            finally
+            {
+                Cursor = previous;
+            }
+        }
+
+        /// <summary>从 tb_time_stat_record 读记录：按机台过滤，日期用 record_date 字符串等值比较</summary>
+        private void LoadFromDatabase(DeviceItem device)
+        {
+            try
+            {
+                List<TimeStatHourRecord> list = device == null
+                    ? FreeSQLHelper.GetList<TimeStatHourRecord>()
+                    : FreeSQLHelper.GetList<TimeStatHourRecord>(t => t.DeviceCode == device.Code);
+
+                if (list == null) return;
+
+                string day = _date.ToString("yyyy-MM-dd");
+
+                foreach (TimeStatHourRecord row in list)
+                {
+                    if (row == null) continue;
+
+                    // record_date 正常是定长 yyyy-MM-dd，老数据可能带时间，取前 10 位兜底
+                    if (DayKey(row.RecordDate) != day) continue;
+
+                    _rows.Add(row);
+                }
+
+                if (_rows.Count > 0)
+                {
+                    _fromDatabase = true;
+                    _dataNote = string.Format("数据库 tb_time_stat_record（{0} 条）", _rows.Count);
+                }
+                else
+                {
+                    _dataNote = "数据库当天没有记录，当前显示内存演示数据";
+                }
+            }
+            catch (Exception ex)
+            {
+                _dataNote = "数据库读取失败，当前显示内存演示数据";
+                AppendLog("读取 tb_time_stat_record 失败：" + ex.Message, LogLevel.Warn);
+                LogHelper.Error(ex, "时间统计：读取 tb_time_stat_record 失败", LogCategory);
+            }
+        }
+
+        /// <summary>内存预设：按小时造当天 24 行（不写库）</summary>
+        private void BuildMemoryPreset(DeviceItem device)
+        {
+            _fromDatabase = false;
+
+            List<DeviceItem> targets = new List<DeviceItem>();
+
+            if (device == null)
+            {
+                targets.AddRange(_devices);
+            }
+            else
+            {
+                targets.Add(device);
+            }
+
+            foreach (DeviceItem target in targets)
+            {
+                _rows.AddRange(GenerateDay(target, _date));
+            }
+
+            if (_dataNote.Length == 0)
+            {
+                _dataNote = FreeSQLHelper.IsInitialized
+                    ? "数据库无记录，当前显示内存演示数据"
+                    : "数据库未就绪，当前仅内存显示";
+            }
+        }
+
+        /// <summary>生成某机台某天的 24 条小时记录（稳定种子：同一天每次打开一致）</summary>
+        private static List<TimeStatHourRecord> GenerateDay(DeviceItem device, DateTime day)
+        {
+            List<TimeStatHourRecord> list = new List<TimeStatHourRecord>();
+
+            int daySeed = StableHash(device.Code + "|TIME|" + day.ToString("yyyy-MM-dd"));
+
+            // 当天整体状态：0.85~1.15，好日子待机少一些
+            double mood = 0.85 + (daySeed % 31) / 100.0;
+
+            // 当天有一到两次“大故障”：挑两个小时各吃掉 18~35 分钟
+            int badHour = daySeed % HoursPerDay;
+            int badHour2 = (daySeed / 7) % HoursPerDay;
+
+            for (int hour = 0; hour < HoursPerDay; hour++)
+            {
+                int seed = StableHash(device.Code + "|H|" + day.ToString("yyyyMMdd") + "|" + hour);
+
+                // 交接班那一小时计划分钟少 5 分钟（例会）
+                int planned = (hour == 8 || hour == 20) ? 55 : 60;
+
+                double standbyFactor = 0.8 + (seed % 40) / 100.0;
+                double faultFactor = 0.7 + ((seed / 13) % 60) / 100.0;
+
+                int standby = (int)Math.Round(StandbyBase[hour] * mood * standbyFactor);
+                int fault = (int)Math.Round(FaultBase[hour] * faultFactor);
+
+                if (hour == badHour || hour == badHour2)
+                {
+                    fault += 18 + (seed % 18);
+                }
+
+                // 留出至少 8 分钟运行，别造出一个“全停”的小时
+                if (standby + fault > planned - 8)
+                {
+                    int overflow = standby + fault - (planned - 8);
+                    standby = Math.Max(0, standby - overflow / 2);
+                    fault = Math.Max(0, planned - 8 - standby);
+                }
+
+                int run = Math.Max(0, planned - standby - fault);
+
+                TimeStatHourRecord row = new TimeStatHourRecord();
+                row.DeviceCode = device.Code;
+                row.RecordDate = day.ToString("yyyy-MM-dd");
+                row.HourIndex = hour;
+                row.Shift = hour >= DayShiftStartHour && hour <= DayShiftEndHour ? 0 : 1;
+                row.PlannedMinutes = planned;
+                row.RunMinutes = run;
+                row.StandbyMinutes = standby;
+                row.FaultMinutes = fault;
+                row.StandbyCount = standby <= 0 ? 0 : Math.Max(1, (int)Math.Round(standby / 8.0));
+                row.FaultCount = fault <= 0 ? 0 : (fault >= 20 ? 2 : 1);
+                row.FaultCode = row.FaultCount > 0 ? FaultCodes[seed % FaultCodes.Length] : null;
+                row.Remark = DemoRemark;
+                row.CreateTime = day.ToString("yyyy-MM-dd") + " " + hour.ToString("00") + ":59:00";
+
+                list.Add(row);
+            }
+
+            return list;
+        }
+
+        #endregion
+
+        #region 聚合
+
+        /// <summary>把小时行滚成 24 小时数组（全量，不看班次筛选）</summary>
+        private void ApplyAggregation()
+        {
+            Array.Clear(_hourPlanned, 0, _hourPlanned.Length);
+            Array.Clear(_hourRun, 0, _hourRun.Length);
+            Array.Clear(_hourStandby, 0, _hourStandby.Length);
+            Array.Clear(_hourFault, 0, _hourFault.Length);
+            Array.Clear(_hourFaultCount, 0, _hourFaultCount.Length);
+            Array.Clear(_hourStandbyCount, 0, _hourStandbyCount.Length);
+            Array.Clear(_hourHasData, 0, _hourHasData.Length);
+
+            foreach (TimeStatHourRecord row in _rows)
+            {
+                int hour = row.HourIndex;
+                if (hour < 0 || hour >= HoursPerDay) continue;
+
+                _hourPlanned[hour] += row.PlannedMinutes;
+                _hourRun[hour] += row.RunMinutes;
+                _hourStandby[hour] += row.StandbyMinutes;
+                _hourFault[hour] += row.FaultMinutes;
+                _hourFaultCount[hour] += row.FaultCount;
+                _hourStandbyCount[hour] += row.StandbyCount;
+                _hourHasData[hour] = true;
+            }
+        }
+
+        /// <summary>按班次口径汇总（KPI / 饼图 / 状态条都用它）</summary>
+        private TimeSpan3 SummarizeInScope()
+        {
+            TimeSpan3 total = new TimeSpan3();
+
+            for (int hour = 0; hour < HoursPerDay; hour++)
+            {
+                if (!_hourHasData[hour]) continue;
+                if (!InShiftScope(hour)) continue;
+
+                AddHour(ref total, hour);
+            }
+
+            return total;
+        }
+
+        private void AddHour(ref TimeSpan3 total, int hour)
+        {
+            total.Planned += _hourPlanned[hour];
+            total.Run += _hourRun[hour];
+            total.Standby += _hourStandby[hour];
+            total.Fault += _hourFault[hour];
+            total.FaultCount += _hourFaultCount[hour];
+            total.StandbyCount += _hourStandbyCount[hour];
+        }
+
+        /// <summary>按班次汇总（0 白班 / 1 夜班），白夜对比图用</summary>
+        private TimeSpan3 SummarizeShift(int shift)
+        {
+            TimeSpan3 total = new TimeSpan3();
+
+            for (int hour = 0; hour < HoursPerDay; hour++)
+            {
+                if (!_hourHasData[hour]) continue;
+
+                bool dayShift = IsDayShiftHour(hour);
+                if ((shift == 0) != dayShift) continue;
+
+                AddHour(ref total, hour);
+            }
+
+            return total;
+        }
+
+        /// <summary>KPI 五卡：运行 / 待机 / 故障 / 运行率 / 次数</summary>
+        private void UpdateKpi()
+        {
+            TimeSpan3 total = SummarizeInScope();
+            bool empty = total.Used <= 0;
+
+            lblKpiValue1.Text = empty ? "-" : FormatMinutes(total.Run);
+            lblKpiValue2.Text = empty ? "-" : FormatMinutes(total.Standby);
+            lblKpiValue3.Text = empty ? "-" : FormatMinutes(total.Fault);
+            lblKpiValue4.Text = empty ? "-" : total.Utilization.ToString("0.0") + "%";
+            lblKpiValue5.Text = empty ? "-" : string.Format("{0} / {1}", total.FaultCount, total.StandbyCount);
+
+            if (!empty)
+            {
+                lblKpiValue4.ForeColor = total.Utilization >= TargetUtilization
+                    ? Color.FromArgb(22, 163, 74)
+                    : Color.FromArgb(217, 119, 6);
+            }
+
+            // 卡片标题跟着口径变，避免“运行时长”看不懂是哪个班
+            string scope = _shiftFilter == 1 ? "白班" : (_shiftFilter == 2 ? "夜班" : "全班");
+            lblKpiCaption1.Text = "运行时长（" + scope + "）";
+            lblKpiCaption2.Text = "待机时长（" + scope + "）";
+            lblKpiCaption3.Text = "故障时长（" + scope + "）";
+            lblKpiCaption4.Text = string.Format("运行率（目标 {0:0}%）", TargetUtilization);
+            lblKpiCaption5.Text = "故障次数 / 待机次数";
+        }
+
+        /// <summary>状态条：日期、机台、时长、运行率、数据来源</summary>
+        private void UpdateStatus()
+        {
+            TimeSpan3 total = SummarizeInScope();
+            DeviceItem device = cboDevice.SelectedItem as DeviceItem;
+
+            string source = _fromDatabase
+                ? string.Format("数据来源：tb_time_stat_record（{0} 条）", _rows.Count)
+                : "数据来源：" + (_dataNote.Length > 0 ? _dataNote : "内存预设数据");
+
+            lblStatus.Text = string.Format("{0:yyyy-MM-dd} · {1} · 运行 {2} · 待机 {3} · 故障 {4} · 运行率 {5:0.0}% · {6}",
+                _date,
+                device == null ? "全部机台" : device.Name,
+                FormatMinutes(total.Run), FormatMinutes(total.Standby), FormatMinutes(total.Fault),
+                total.Utilization, source);
+
+            lblHint.Text = string.Format("{0} · 运行率目标 {1:0}% · 悬停小时图看明细",
+                Convert.ToString(cboShift.SelectedItem), TargetUtilization);
+        }
+
+        private void ClearView(string message)
+        {
+            _rows.Clear();
+            _view.Clear();
+
+            Array.Clear(_hourPlanned, 0, _hourPlanned.Length);
+            Array.Clear(_hourRun, 0, _hourRun.Length);
+            Array.Clear(_hourStandby, 0, _hourStandby.Length);
+            Array.Clear(_hourFault, 0, _hourFault.Length);
+            Array.Clear(_hourFaultCount, 0, _hourFaultCount.Length);
+            Array.Clear(_hourStandbyCount, 0, _hourStandbyCount.Length);
+            Array.Clear(_hourHasData, 0, _hourHasData.Length);
+
+            gridDetail.Rows.Clear();
+
+            lblKpiValue1.Text = "-";
+            lblKpiValue2.Text = "-";
+            lblKpiValue3.Text = "-";
+            lblKpiValue4.Text = "-";
+            lblKpiValue5.Text = "-";
+
+            _plotHour = Rectangle.Empty;
+            _plotPie = Rectangle.Empty;
+            _plotShift = Rectangle.Empty;
+            _hoverHour = -1;
+
+            InvalidateCharts();
+            lblStatus.Text = message ?? string.Empty;
+        }
+
+        private void InvalidateCharts()
+        {
+            canvasHour.Invalidate();
+            canvasPie.Invalidate();
+            canvasShift.Invalidate();
+        }
+
+        #endregion
+
+        #region 明细网格
+
+        /// <summary>把 _rows 按当前排序填进表格，运行率低于目标标橙、口径外小时淡显</summary>
+        private void BindDetail()
+        {
+            _view.Clear();
+            _view.AddRange(_rows);
+
+            _view.Sort(CompareByColumn);
+
+            gridDetail.SuspendLayout();
+            gridDetail.Rows.Clear();
+
+            int rowIndex = 0;
+
+            foreach (TimeStatHourRecord row in _view)
+            {
+                bool inScope = InShiftScope(row.HourIndex);
+                double utilization = row.Utilization() * 100;
+
+                int index = gridDetail.Rows.Add(
+                    row.HourIndex.ToString("00") + ":00",
+                    row.Shift == 0 ? "白班" : "夜班",
+                    row.PlannedMinutes,
+                    row.RunMinutes,
+                    row.StandbyMinutes,
+                    row.FaultMinutes,
+                    utilization.ToString("0.0") + "%",
+                    string.Format("{0} / {1}", row.FaultCount, row.StandbyCount));
+
+                DataGridViewRow gridRow = gridDetail.Rows[index];
+
+                if (rowIndex % 2 == 1)
+                {
+                    gridRow.DefaultCellStyle.BackColor = RowAlternate;
+                }
+
+                if (!inScope)
+                {
+                    gridRow.DefaultCellStyle.ForeColor = TextFaint;
+                }
+                else
+                {
+                    gridRow.Cells["colUtil"].Style.ForeColor = utilization >= TargetUtilization
+                        ? Color.FromArgb(22, 163, 74)
+                        : Color.FromArgb(217, 119, 6);
+                }
+
+                if (row.FaultMinutes > 0)
+                {
+                    gridRow.Cells["colFault"].Style.ForeColor = Color.FromArgb(200, 60, 60);
+                }
+
+                rowIndex++;
+            }
+
+            gridDetail.ResumeLayout();
+
+            UpdateSortGlyph();
+
+            TimeSpan3 total = SummarizeInScope();
+
+            lblDetailTitle.Text = string.Format("小时明细（{0:yyyy-MM-dd} · {1} 条 · 运行 {2} · 运行率 {3:0.0}%，点表头排序）",
+                _date, _rows.Count, FormatMinutes(total.Run), total.Utilization);
+        }
+
+        /// <summary>点表头排序（同一列再点一次换方向）</summary>
+        private void OnDetailHeaderClick(object sender, DataGridViewCellMouseEventArgs e)
+        {
+            if (e.ColumnIndex < 0 || e.ColumnIndex >= gridDetail.Columns.Count) return;
+
+            string column = gridDetail.Columns[e.ColumnIndex].Name;
+
+            if (_sortColumn == column)
+            {
+                _sortDescending = !_sortDescending;
+            }
+            else
+            {
+                _sortColumn = column;
+                _sortDescending = true;
+            }
+
+            BindDetail();
+
+            AppendLog(string.Format("明细排序：{0} {1}",
+                gridDetail.Columns[e.ColumnIndex].HeaderText,
+                _sortDescending ? "降序" : "升序"));
+        }
+
+        private int CompareByColumn(TimeStatHourRecord a, TimeStatHourRecord b)
+        {
+            int compare;
+
+            switch (_sortColumn)
+            {
+                case "colShift":
+                    compare = a.Shift.CompareTo(b.Shift);
+                    break;
+                case "colPlanned":
+                    compare = a.PlannedMinutes.CompareTo(b.PlannedMinutes);
+                    break;
+                case "colRun":
+                    compare = a.RunMinutes.CompareTo(b.RunMinutes);
+                    break;
+                case "colStandby":
+                    compare = a.StandbyMinutes.CompareTo(b.StandbyMinutes);
+                    break;
+                case "colFault":
+                    compare = a.FaultMinutes.CompareTo(b.FaultMinutes);
+                    break;
+                case "colUtil":
+                    compare = a.Utilization().CompareTo(b.Utilization());
+                    break;
+                case "colCount":
+                    compare = a.FaultCount.CompareTo(b.FaultCount);
+                    break;
+                default:
+                    compare = a.HourIndex.CompareTo(b.HourIndex);
+                    break;
+            }
+
+            if (compare == 0) compare = a.HourIndex.CompareTo(b.HourIndex);
+
+            return _sortDescending ? -compare : compare;
+        }
+
+        private void UpdateSortGlyph()
+        {
+            foreach (DataGridViewColumn column in gridDetail.Columns)
+            {
+                column.HeaderCell.SortGlyphDirection = SortOrder.None;
+            }
+
+            if (_sortColumn.Length == 0) return;
+
+            if (gridDetail.Columns.Contains(_sortColumn))
+            {
+                gridDetail.Columns[_sortColumn].HeaderCell.SortGlyphDirection =
+                    _sortDescending ? SortOrder.Descending : SortOrder.Ascending;
+            }
+        }
+
+        #endregion
+
+        #region 图表一：24 小时时间构成
+
+        private void CanvasHour_Paint(object sender, PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            Rectangle bounds = canvasHour.ClientRectangle;
+            if (bounds.Width < 200 || bounds.Height < 110) return;
+
+            g.Clear(Color.White);
+
+            bool any = false;
+
+            for (int hour = 0; hour < HoursPerDay; hour++)
+            {
+                if (_hourHasData[hour]) { any = true; break; }
+            }
+
+            if (!any)
+            {
+                DrawEmptyText(g, bounds, "暂无数据，请调整筛选条件或点「生成演示数据」");
+                return;
+            }
+
+            // 柱高按“计划分钟”的最大值取整（一般就是 60）
+            int maxPlanned = 0;
+
+            for (int hour = 0; hour < HoursPerDay; hour++)
+            {
+                if (_hourPlanned[hour] > maxPlanned) maxPlanned = _hourPlanned[hour];
+
+                int used = _hourRun[hour] + _hourStandby[hour] + _hourFault[hour];
+                if (used > maxPlanned) maxPlanned = used;
+            }
+
+            int scaleMax = NiceCeiling(Math.Max(maxPlanned, 10), 4);
+
+            Rectangle plot = GetPlot(bounds, scaleMax, true, "min");
+            if (plot.Width <= 60 || plot.Height <= 40) return;
+
+            _plotHour = plot;
+            _slotHour = plot.Width / (float)HoursPerDay;
+
+            DrawValueGrid(g, plot, scaleMax, 4, "min");
+
+            float barWidth = Math.Max(3f, Math.Min(16f, _slotHour * 0.6f));
+
+            for (int hour = 0; hour < HoursPerDay; hour++)
+            {
+                if (!_hourHasData[hour]) continue;
+
+                bool inScope = InShiftScope(hour);
+
+                Color runColor = inScope ? RunColor : DimColor;
+                Color standbyColor = inScope ? StandbyColor : Color.FromArgb(238, 231, 214);
+                Color faultColor = inScope ? FaultColor : Color.FromArgb(240, 210, 206);
+
+                float left = plot.Left + _slotHour * hour + (_slotHour - barWidth) / 2f;
+                int bottom = plot.Bottom;
+
+                int runHeight = (int)Math.Round(plot.Height * _hourRun[hour] / (double)scaleMax);
+                int standbyHeight = (int)Math.Round(plot.Height * _hourStandby[hour] / (double)scaleMax);
+                int faultHeight = (int)Math.Round(plot.Height * _hourFault[hour] / (double)scaleMax);
+
+                // 从下往上：运行 → 待机 → 故障（故障永远在柱顶，最醒目）
+                if (runHeight > 0)
+                {
+                    using (Brush brush = new SolidBrush(runColor))
+                    {
+                        g.FillRectangle(brush, left, bottom - runHeight, barWidth, runHeight);
+                    }
+                }
+
+                if (standbyHeight > 0)
+                {
+                    using (Brush brush = new SolidBrush(standbyColor))
+                    {
+                        g.FillRectangle(brush, left, bottom - runHeight - standbyHeight, barWidth, standbyHeight);
+                    }
+                }
+
+                if (faultHeight > 0)
+                {
+                    using (Brush brush = new SolidBrush(faultColor))
+                    {
+                        FillRoundedBar(g, new RectangleF(left, bottom - runHeight - standbyHeight - faultHeight,
+                            barWidth, faultHeight), 2f, brush);
+                    }
+                }
+
+                if (hour == _hoverHour)
+                {
+                    using (Pen pen = new Pen(Color.FromArgb(140, 51, 112, 255), 1f))
+                    {
+                        g.DrawRectangle(pen, (int)left - 1, plot.Top + 1, (int)barWidth + 1, plot.Height - 2);
+                    }
+                }
+            }
+
+            // 运行率折线（右轴 0~100%）
+            DrawRightAxis(g, plot, 4);
+
+            using (Pen pen = new Pen(RateLineColor, 1.6f))
+            using (Brush dot = new SolidBrush(RateLineColor))
+            {
+                for (int hour = 1; hour < HoursPerDay; hour++)
+                {
+                    if (!_hourHasData[hour - 1] || !_hourHasData[hour]) continue;
+                    if (!InShiftScope(hour - 1) || !InShiftScope(hour)) continue;
+
+                    float x1 = plot.Left + _slotHour * (hour - 1 + 0.5f);
+                    float x2 = plot.Left + _slotHour * (hour + 0.5f);
+
+                    float y1 = plot.Bottom - (float)(plot.Height * HourUtilization(hour - 1) / 100.0);
+                    float y2 = plot.Bottom - (float)(plot.Height * HourUtilization(hour) / 100.0);
+
+                    g.DrawLine(pen, x1, y1, x2, y2);
+                }
+
+                for (int hour = 0; hour < HoursPerDay; hour++)
+                {
+                    if (!_hourHasData[hour] || !InShiftScope(hour)) continue;
+
+                    float x = plot.Left + _slotHour * (hour + 0.5f);
+                    float y = plot.Bottom - (float)(plot.Height * HourUtilization(hour) / 100.0);
+
+                    g.FillEllipse(dot, x - 2f, y - 2f, 4f, 4f);
+                }
+            }
+
+            DrawTargetLine(g, plot, TargetUtilization);
+
+            // 横轴：每 2 小时一个标签
+            for (int hour = 0; hour < HoursPerDay; hour += 2)
+            {
+                TextRenderer.DrawText(g, hour.ToString("00"), _axisFont,
+                    new Rectangle((int)(plot.Left + _slotHour * hour) - 6, plot.Bottom + 2, (int)(_slotHour * 2) + 12, 16),
+                    TextFaint, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            }
+
+            DrawLegend(g, bounds, new[]
+            {
+                new LegendEntry("运行", RunColor),
+                new LegendEntry("待机", StandbyColor),
+                new LegendEntry("故障", FaultColor),
+                new LegendEntry("运行率", RateLineColor)
+            });
+        }
+
+        private double HourUtilization(int hour)
+        {
+            int planned = _hourPlanned[hour];
+            if (planned <= 0) planned = _hourRun[hour] + _hourStandby[hour] + _hourFault[hour];
+            if (planned <= 0) return 0;
+
+            double value = _hourRun[hour] * 100.0 / planned;
+            if (value < 0) return 0;
+            if (value > 100) return 100;
+            return value;
+        }
+
+        #endregion
+
+        #region 图表二：时长占比环形图
+
+        private void CanvasPie_Paint(object sender, PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            Rectangle bounds = canvasPie.ClientRectangle;
+            if (bounds.Width < 140 || bounds.Height < 120) return;
+
+            g.Clear(Color.White);
+
+            TimeSpan3 total = SummarizeInScope();
+
+            if (total.Used <= 0)
+            {
+                DrawEmptyText(g, bounds, "暂无时长数据");
+                return;
+            }
+
+            // 左侧画环，右侧留 110px 写图例
+            int size = Math.Min(bounds.Width - 118, bounds.Height - 20);
+            if (size < 70) size = Math.Min(bounds.Width - 118, bounds.Height - 10);
+            if (size < 60) return;
+
+            Rectangle pie = new Rectangle(8, (bounds.Height - size) / 2, size, size);
+            _plotPie = pie;
+
+            float[] values = { total.Run, total.Standby, total.Fault };
+            Color[] colors = { RunColor, StandbyColor, FaultColor };
+            string[] names = { "运行", "待机", "故障" };
+
+            float sum = total.Run + total.Standby + total.Fault;
+            if (sum <= 0) sum = 1;
+
+            float startAngle = -90f;
+
+            for (int i = 0; i < values.Length; i++)
+            {
+                if (values[i] <= 0) continue;
+
+                float sweep = values[i] / sum * 360f;
+
+                using (Brush brush = new SolidBrush(colors[i]))
+                {
+                    g.FillPie(brush, pie, startAngle, sweep);
+                }
+
+                startAngle += sweep;
+            }
+
+            // 环形中心：运行率
+            int hole = (int)(size * 0.56f);
+            Rectangle inner = new Rectangle(pie.Left + (size - hole) / 2, pie.Top + (size - hole) / 2, hole, hole);
+
+            using (Brush back = new SolidBrush(Color.White))
+            {
+                g.FillEllipse(back, inner);
+            }
+
+            string rateText = total.Utilization.ToString("0.0") + "%";
+
+            using (Font rateFont = new Font("微软雅黑", hole >= 80 ? 15f : 12f, FontStyle.Bold))
+            using (Font captionFont = new Font("微软雅黑", 8f))
+            {
+                Size rateSize = TextRenderer.MeasureText(rateText, rateFont);
+
+                TextRenderer.DrawText(g, rateText, rateFont,
+                    new Rectangle(inner.Left, inner.Top + hole / 2 - rateSize.Height + 2, inner.Width, rateSize.Height),
+                    total.Utilization >= TargetUtilization ? RunColor : Color.FromArgb(217, 119, 6),
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.Top);
+
+                TextRenderer.DrawText(g, "运行率", captionFont,
+                    new Rectangle(inner.Left, inner.Top + hole / 2 + 6, inner.Width, 14),
+                    TextMuted, TextFormatFlags.HorizontalCenter | TextFormatFlags.Top);
+            }
+
+            // 右侧图例：色块 + 名称 + 分钟 + 百分比
+            int legendX = pie.Right + 14;
+            int legendY = pie.Top + Math.Max(4, (size - 72) / 2);
+
+            for (int i = 0; i < names.Length; i++)
+            {
+                using (Brush brush = new SolidBrush(colors[i]))
+                {
+                    g.FillRectangle(brush, legendX, legendY + 3, 9, 9);
+                }
+
+                double percent = values[i] * 100.0 / sum;
+
+                TextRenderer.DrawText(g, names[i], _legendFont,
+                    new Rectangle(legendX + 14, legendY, 42, 16), TextMain,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+
+                TextRenderer.DrawText(g, string.Format("{0} min · {1:0.0}%", (int)values[i], percent), _valueFont,
+                    new Rectangle(legendX + 14, legendY + 15, bounds.Right - legendX - 16, 15), TextMuted,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+
+                legendY += 34;
+            }
+        }
+
+        #endregion
+
+        #region 图表三：白班 / 夜班 100% 对比
+
+        private void CanvasShift_Paint(object sender, PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            Rectangle bounds = canvasShift.ClientRectangle;
+            if (bounds.Width < 160 || bounds.Height < 110) return;
+
+            g.Clear(Color.White);
+
+            TimeSpan3 day = SummarizeShift(0);
+            TimeSpan3 night = SummarizeShift(1);
+
+            if (day.Used <= 0 && night.Used <= 0)
+            {
+                DrawEmptyText(g, bounds, "暂无班次数据");
+                return;
+            }
+
+            Rectangle area = new Rectangle(52, ChartTop, bounds.Width - 52 - 56, bounds.Height - ChartTop - 34);
+            if (area.Width <= 60 || area.Height <= 40) return;
+
+            _plotShift = area;
+
+            int barHeight = Math.Min(32, Math.Max(16, area.Height / 4));
+            int gap = Math.Max(6, (area.Height - barHeight * 2) / 3);
+
+            TimeSpan3[] data = { day, night };
+            string[] labels = { "白班", "夜班" };
+            Color[] labelColors = { DayColor, NightColor };
+
+            for (int shift = 0; shift < 2; shift++)
+            {
+                TimeSpan3 stat = data[shift];
+
+                int top = area.Top + gap + shift * (barHeight + gap);
+
+                TextRenderer.DrawText(g, labels[shift], _legendFont,
+                    new Rectangle(area.Left - 46, top, 42, barHeight), labelColors[shift],
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+
+                if (stat.Used <= 0)
+                {
+                    TextRenderer.DrawText(g, "无数据", _valueFont,
+                        new Rectangle(area.Left + 4, top, area.Width, barHeight), TextFaint,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+                    continue;
+                }
+
+                float sum = stat.Run + stat.Standby + stat.Fault;
+                float x = area.Left;
+
+                float[] values = { stat.Run, stat.Standby, stat.Fault };
+                Color[] colors = { RunColor, StandbyColor, FaultColor };
+
+                for (int i = 0; i < values.Length; i++)
+                {
+                    if (values[i] <= 0) continue;
+
+                    float width = area.Width * values[i] / sum;
+
+                    using (Brush brush = new SolidBrush(colors[i]))
+                    {
+                        g.FillRectangle(brush, x, top, width, barHeight);
+                    }
+
+                    // 段内标分钟数（段太窄就不写，避免糊成一团）
+                    if (width > 34)
+                    {
+                        TextRenderer.DrawText(g, ((int)values[i]).ToString(), _valueFont,
+                            new Rectangle((int)x, top, (int)width, barHeight), Color.White,
+                            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                    }
+
+                    x += width;
+                }
+
+                // 右侧运行率
+                TextRenderer.DrawText(g, stat.Utilization.ToString("0.0") + "%", _legendFont,
+                    new Rectangle(area.Right + 4, top, 52, barHeight),
+                    stat.Utilization >= TargetUtilization ? RunColor : Color.FromArgb(217, 119, 6),
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+
+                TextRenderer.DrawText(g, string.Format("共 {0} min", (int)sum), _valueFont,
+                    new Rectangle(area.Left, top + barHeight + 1, area.Width, 14), TextFaint,
+                    TextFormatFlags.Left | TextFormatFlags.Top);
+            }
+
+            DrawLegend(g, bounds, new[]
+            {
+                new LegendEntry("运行", RunColor),
+                new LegendEntry("待机", StandbyColor),
+                new LegendEntry("故障", FaultColor)
+            });
+
+            TextRenderer.DrawText(g, "条内数字为分钟，右侧为运行率", _valueFont,
+                new Rectangle(8, bounds.Height - 16, bounds.Width - 16, 14), TextFaint,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+        }
+
+        #endregion
+
+        #region 悬停提示
+
+        private void CanvasHour_MouseMove(object sender, MouseEventArgs e)
+        {
+            if (_plotHour.IsEmpty || !_plotHour.Contains(e.Location))
+            {
+                if (_hoverHour != -1)
+                {
+                    _hoverHour = -1;
+                    canvasHour.Invalidate();
+                }
+
+                toolTip1.Hide(canvasHour);
+                return;
+            }
+
+            int hour = (int)((e.X - _plotHour.Left) / Math.Max(1f, _slotHour));
+            if (hour < 0) hour = 0;
+            if (hour > HoursPerDay - 1) hour = HoursPerDay - 1;
+
+            if (hour == _hoverHour) return;
+
+            _hoverHour = hour;
+            canvasHour.Invalidate();
+
+            if (!_hourHasData[hour])
+            {
+                toolTip1.Show(string.Format("{0:00}:00 无记录", hour), canvasHour, e.X + 16, e.Y + 12, 4000);
+                return;
+            }
+
+            toolTip1.Show(string.Format("{0:00}:00-{0:00}:59（{1}）\r\n计划 {2} min · 运行 {3} · 待机 {4} · 故障 {5}\r\n运行率 {6:0.0}% · 故障 {7} 次 / 待机 {8} 次",
+                hour, IsDayShiftHour(hour) ? "白班" : "夜班",
+                _hourPlanned[hour], _hourRun[hour], _hourStandby[hour], _hourFault[hour],
+                HourUtilization(hour), _hourFaultCount[hour], _hourStandbyCount[hour]),
+                canvasHour, e.X + 16, e.Y + 12, 6000);
+        }
+
+        private void CanvasSimple_MouseMove(object sender, MouseEventArgs e)
+        {
+            // 环形图与白夜对比图不做逐点提示（信息都标在图上），移入时收起旧提示即可
+            Control control = sender as Control;
+            if (control != null) toolTip1.Hide(control);
+        }
+
+        private void Canvas_MouseLeave(object sender, EventArgs e)
+        {
+            Control control = sender as Control;
+
+            if (control == canvasHour && _hoverHour != -1)
+            {
+                _hoverHour = -1;
+                canvasHour.Invalidate();
+            }
+
+            if (control != null) toolTip1.Hide(control);
+        }
+
+        #endregion
+
+        #region 演示数据与导出
+
+        /// <summary>生成演示数据：有库写库（先删该机台当天的演示行），无库只做内存预设</summary>
+        private void OnDemoClick(object sender, EventArgs e)
+        {
+            DeviceItem device = cboDevice.SelectedItem as DeviceItem;
+
+            if (device == null)
+            {
+                MessageBox.Show(this, "请先选择机台。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            Cursor previous = Cursor;
+            Cursor = Cursors.WaitCursor;
+
+            try
+            {
+                List<TimeStatHourRecord> demo = GenerateDay(device, _date);
+                bool written = false;
+
+                if (EnsureTable())
+                {
+                    string day = _date.ToString("yyyy-MM-dd");
+                    string code = device.Code;
+
+                    int removed = FreeSQLHelper.Delete<TimeStatHourRecord>(
+                        t => t.DeviceCode == code && t.RecordDate == day && t.Remark == DemoRemark);
+
+                    int inserted = FreeSQLHelper.InsertBatch(demo);
+                    written = true;
+
+                    AppendLog(string.Format("生成演示数据：{0} {1:yyyy-MM-dd}，清理旧演示 {2} 行，写入 {3} 行",
+                        device.Name, _date, removed, inserted), LogLevel.Success);
+                }
+                else
+                {
+                    AppendLog(string.Format("数据库不可用，演示数据只放在内存：{0} {1:yyyy-MM-dd}，{2} 行",
+                        device.Name, _date, demo.Count), LogLevel.Warn);
+                }
+
+                QueryData();
+
+                if (written) AppendLog("演示数据已写入 tb_time_stat_record（remark = 演示数据）");
+            }
+            catch (Exception ex)
+            {
+                AppendLog("生成演示数据失败：" + ex.Message, LogLevel.Error);
+                LogHelper.Error(ex, "时间统计：生成演示数据失败", LogCategory);
+
+                MessageBox.Show(this, "生成演示数据失败：\r\n" + ex.Message, "提示",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            finally
+            {
+                Cursor = previous;
+            }
+        }
+
+        /// <summary>导出小时明细 + 汇总为 CSV</summary>
+        private void OnExportClick(object sender, EventArgs e)
+        {
+            if (_rows.Count == 0)
+            {
+                MessageBox.Show(this, "当前没有可导出的数据。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            SaveFileDialog dialog = new SaveFileDialog();
+            dialog.Title = "导出时间统计";
+            dialog.Filter = "CSV 文件(*.csv)|*.csv";
+            dialog.FileName = string.Format("时间统计_{0:yyyyMMdd}.csv", _date);
+
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+
+            try
+            {
+                DeviceItem device = cboDevice.SelectedItem as DeviceItem;
+
+                StringBuilder builder = new StringBuilder();
+                builder.AppendLine("时间,班次,计划(min),运行(min),待机(min),故障(min),运行率(%),故障次数,待机次数,故障代码");
+
+                foreach (TimeStatHourRecord row in _view)
+                {
+                    builder.AppendFormat("{0:00}:00,{1},{2},{3},{4},{5},{6:0.0},{7},{8},{9}\r\n",
+                        row.HourIndex,
+                        row.Shift == 0 ? "白班" : "夜班",
+                        row.PlannedMinutes, row.RunMinutes, row.StandbyMinutes, row.FaultMinutes,
+                        row.Utilization() * 100, row.FaultCount, row.StandbyCount,
+                        Csv(row.FaultCode));
+                }
+
+                TimeSpan3 day = SummarizeShift(0);
+                TimeSpan3 night = SummarizeShift(1);
+                TimeSpan3 all = SummarizeInScope();
+
+                builder.AppendLine();
+                builder.AppendFormat("白班合计,,{0},{1},{2},{3},{4:0.0},{5},{6},\r\n",
+                    day.Planned, day.Run, day.Standby, day.Fault, day.Utilization, day.FaultCount, day.StandbyCount);
+                builder.AppendFormat("夜班合计,,{0},{1},{2},{3},{4:0.0},{5},{6},\r\n",
+                    night.Planned, night.Run, night.Standby, night.Fault, night.Utilization, night.FaultCount, night.StandbyCount);
+                builder.AppendFormat("当前口径合计,,{0},{1},{2},{3},{4:0.0},{5},{6},\r\n",
+                    all.Planned, all.Run, all.Standby, all.Fault, all.Utilization, all.FaultCount, all.StandbyCount);
+
+                builder.AppendLine();
+                builder.AppendFormat("统计日期,{0:yyyy-MM-dd}\r\n", _date);
+                builder.AppendFormat("机台,{0}\r\n", device == null ? "全部机台" : device.Name);
+                builder.AppendFormat("班次,{0}\r\n", Convert.ToString(cboShift.SelectedItem));
+                builder.AppendFormat("数据来源,{0}\r\n", _fromDatabase ? "tb_time_stat_record" : _dataNote);
+                builder.AppendFormat("导出时间,{0:yyyy-MM-dd HH:mm:ss}\r\n", DateTime.Now);
+
+                File.WriteAllText(dialog.FileName, builder.ToString(), new UTF8Encoding(true));
+
+                AppendLog("已导出 CSV：" + dialog.FileName, LogLevel.Success);
+                LogHelper.Info("时间统计导出 CSV：" + dialog.FileName, LogCategory);
+            }
+            catch (Exception ex)
+            {
+                AppendLog("导出失败：" + ex.Message, LogLevel.Error);
+                LogHelper.Error(ex, "时间统计：导出 CSV 失败", LogCategory);
+
+                MessageBox.Show(this, "导出失败：\r\n" + ex.Message, "提示",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private static string Csv(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return string.Empty;
+            if (value.IndexOfAny(new[] { ',', '"', '\r', '\n' }) < 0) return value;
+
+            return "\"" + value.Replace("\"", "\"\"") + "\"";
+        }
+
+        #endregion
+
+        #region 通用绘制
+
+        /// <summary>绘图区：左边距按最大刻度文字（含单位）动态计算，右侧按是否需要右轴留白</summary>
+        private Rectangle GetPlot(Rectangle bounds, int maxValue, bool rightAxis, string unit)
+        {
+            string sample = maxValue.ToString("N0") + (unit ?? string.Empty);
+            int labelWidth = TextRenderer.MeasureText(sample, _axisFont ?? Font).Width;
+            int left = Math.Max(32, labelWidth + 10);
+            int right = rightAxis ? ChartRight : 14;
+
+            return new Rectangle(left, ChartTop,
+                bounds.Width - left - right,
+                bounds.Height - ChartTop - ChartBottom);
+        }
+
+        /// <summary>数值网格 + 左侧刻度（unit 只是给刻度加后缀，如 min）</summary>
+        private void DrawValueGrid(Graphics g, Rectangle plot, int maxValue, int divisions, string unit)
+        {
+            if (divisions <= 0) divisions = 4;
+            if (maxValue <= 0) maxValue = divisions;
+
+            using (Pen border = new Pen(AxisColor))
+            using (Pen grid = new Pen(GridColor))
+            {
+                g.DrawRectangle(border, plot);
+
+                for (int i = 1; i < divisions; i++)
+                {
+                    int y = plot.Top + plot.Height * i / divisions;
+                    g.DrawLine(grid, plot.Left, y, plot.Right, y);
+                }
+            }
+
+            for (int i = 0; i <= divisions; i++)
+            {
+                int value = maxValue - maxValue * i / divisions;
+                int y = plot.Top + plot.Height * i / divisions;
+
+                string text = string.IsNullOrEmpty(unit) ? value.ToString("N0") : value.ToString("N0") + unit;
+
+                TextRenderer.DrawText(g, text, _axisFont,
+                    new Rectangle(0, y - 9, plot.Left - 5, 18),
+                    TextMuted, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+            }
+        }
+
+        /// <summary>右轴运行率刻度 0~100%（四等分）</summary>
+        private void DrawRightAxis(Graphics g, Rectangle plot, int divisions)
+        {
+            if (divisions <= 0) divisions = 4;
+
+            for (int i = 0; i <= divisions; i++)
+            {
+                int value = 100 - 100 * i / divisions;
+                int y = plot.Top + plot.Height * i / divisions;
+
+                TextRenderer.DrawText(g, value.ToString() + "%", _axisFont,
+                    new Rectangle(plot.Right + 4, y - 9, ChartRight - 6, 18),
+                    RateLineColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            }
+        }
+
+        /// <summary>目标虚线 + 图内白底小标签（压到柱子上也能看清）</summary>
+        private void DrawTargetLine(Graphics g, Rectangle plot, double percent)
+        {
+            if (percent <= 0 || percent >= 100) return;
+
+            int y = plot.Bottom - (int)Math.Round(plot.Height * percent / 100.0);
+
+            using (Pen pen = new Pen(Color.FromArgb(190, 150, 160, 175), 1f))
+            {
+                pen.DashStyle = DashStyle.Dash;
+                g.DrawLine(pen, plot.Left, y, plot.Right, y);
+            }
+
+            string text = "目标 " + percent.ToString("0") + "%";
+            Font font = _axisFont ?? Font;
+            Size size = TextRenderer.MeasureText(text, font);
+
+            Rectangle label = new Rectangle(plot.Left + 4, y - size.Height + 1, size.Width + 4, size.Height);
+
+            using (Brush back = new SolidBrush(Color.FromArgb(235, 255, 255, 255)))
+            {
+                g.FillRectangle(back, label);
+            }
+
+            TextRenderer.DrawText(g, text, font, label, TextFaint,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+        }
+
+        /// <summary>图例（右上角，右对齐）</summary>
+        private void DrawLegend(Graphics g, Rectangle bounds, LegendEntry[] entries)
+        {
+            if (entries == null || entries.Length == 0) return;
+
+            Font font = _legendFont ?? Font;
+            int gap = 10;
+            int swatch = 9;
+
+            int totalWidth = 0;
+            foreach (LegendEntry entry in entries)
+            {
+                totalWidth += TextRenderer.MeasureText(entry.Text, font).Width + swatch + 4 + gap;
+            }
+            totalWidth -= gap;
+
+            int x = bounds.Right - 6 - totalWidth;
+            int y = 3;
+
+            foreach (LegendEntry entry in entries)
+            {
+                using (Brush brush = new SolidBrush(entry.Color))
+                {
+                    g.FillRectangle(brush, x, y + 4, swatch, swatch);
+                }
+
+                int width = TextRenderer.MeasureText(entry.Text, font).Width;
+                TextRenderer.DrawText(g, entry.Text, font, new Rectangle(x + swatch + 4, y, width + 2, 18),
+                    TextMain, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+
+                x += swatch + 4 + width + gap;
+            }
+        }
+
+        /// <summary>柱体小圆角</summary>
+        private static void FillRoundedBar(Graphics g, RectangleF rect, float radius, Brush brush)
+        {
+            if (rect.Height <= 0.5f || rect.Width <= 0.5f || brush == null) return;
+
+            float r = Math.Min(radius, Math.Min(rect.Width / 2f, rect.Height / 2f));
+            if (r <= 0.5f)
+            {
+                g.FillRectangle(brush, rect);
+                return;
+            }
+
+            using (GraphicsPath path = new GraphicsPath())
+            {
+                path.AddArc(rect.Left, rect.Top, r * 2, r * 2, 180, 90);
+                path.AddArc(rect.Right - r * 2, rect.Top, r * 2, r * 2, 270, 90);
+                path.AddArc(rect.Right - r * 2, rect.Bottom - r * 2, r * 2, r * 2, 0, 90);
+                path.AddArc(rect.Left, rect.Bottom - r * 2, r * 2, r * 2, 90, 90);
+                path.CloseFigure();
+
+                g.FillPath(brush, path);
+            }
+        }
+
+        private void DrawEmptyText(Graphics g, Rectangle area, string text)
+        {
+            TextRenderer.DrawText(g, text, _emptyFont ?? Font, area, TextFaint,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
+        }
+
+        #endregion
+
+        #region 日志
+
+        private void AppendLog(string message)
+        {
+            AppendLog(message, LogLevel.Info);
+        }
+
+        private void AppendLog(string message, LogLevel level)
+        {
+            if (rtbLog == null || rtbLog.IsDisposed) return;
+
+            if (rtbLog.Lines.Length > MaxLogLines)
+            {
+                rtbLog.Clear();
+                WriteLogLine("……（更早的日志已截断，只保留最近 " + MaxLogLines + " 行）", TextFaint);
+            }
+
+            Color color;
+            switch (level)
+            {
+                case LogLevel.Success: color = Color.FromArgb(22, 128, 61); break;
+                case LogLevel.Warn: color = Color.FromArgb(200, 120, 0); break;
+                case LogLevel.Error: color = Color.FromArgb(200, 60, 60); break;
+                default: color = TextMain; break;
+            }
+
+            WriteLogLine(string.Format("{0}  {1}", DateTime.Now.ToString("HH:mm:ss"), message), color);
+        }
+
+        private void WriteLogLine(string text, Color color)
+        {
+            rtbLog.SelectionStart = rtbLog.TextLength;
+            rtbLog.SelectionLength = 0;
+            rtbLog.SelectionColor = color;
+            rtbLog.AppendText(text + Environment.NewLine);
+            rtbLog.SelectionColor = rtbLog.ForeColor;
+            rtbLog.SelectionStart = rtbLog.TextLength;
+            rtbLog.ScrollToCaret();
+        }
+
+        #endregion
+
+        #region 工具方法
+
+        /// <summary>小时是否属于白班（08:00-19:59）</summary>
+        private static bool IsDayShiftHour(int hour)
+        {
+            return hour >= DayShiftStartHour && hour <= DayShiftEndHour;
+        }
+
+        /// <summary>当前班次筛选下，这个小时是否参与汇总与上色</summary>
+        private bool InShiftScope(int hour)
+        {
+            if (_shiftFilter == 0) return true;
+            return _shiftFilter == 1 ? IsDayShiftHour(hour) : !IsDayShiftHour(hour);
+        }
+
+        /// <summary>分钟数 → “6h 24m”，KPI 与状态条用，比纯分钟好读</summary>
+        private static string FormatMinutes(int minutes)
+        {
+            if (minutes <= 0) return "0m";
+
+            int hours = minutes / 60;
+            int rest = minutes % 60;
+
+            if (hours <= 0) return rest + "m";
+            if (rest <= 0) return hours + "h";
+
+            return string.Format("{0}h {1}m", hours, rest);
+        }
+
+        /// <summary>取 yyyy-MM-dd 前缀（兼容 record_date 存成带时间的旧数据）</summary>
+        private static string DayKey(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return string.Empty;
+            if (value.Length < 10) return string.Empty;
+
+            return value.Substring(0, 10);
+        }
+
+        /// <summary>把最大值抬到“整刻度”，保证刻度是 1/2/3/5 的整数倍</summary>
+        private static int NiceCeiling(int value, int divisions)
+        {
+            if (divisions <= 0) divisions = 4;
+            if (value <= 0) return divisions;
+
+            double raw = value / (double)divisions;
+            double magnitude = Math.Pow(10, Math.Floor(Math.Log10(Math.Max(1, raw))));
+
+            double step = magnitude * 10;
+
+            int[] factors = { 1, 2, 3, 5, 10 };
+
+            foreach (int factor in factors)
+            {
+                if (magnitude * factor >= raw)
+                {
+                    step = magnitude * factor;
+                    break;
+                }
+            }
+
+            return (int)Math.Ceiling(step * divisions);
+        }
+
+        /// <summary>
+        /// 稳定哈希（FNV-1a）。不要用 string.GetHashCode：
+        /// 它每个进程随机种子不同，会导致同一天两次启动生成的预设数据不一样。
+        /// </summary>
+        private static int StableHash(string text)
+        {
+            unchecked
+            {
+                int hash = (int)2166136261;
+                if (text != null)
+                {
+                    foreach (char c in text)
+                    {
+                        hash ^= c;
+                        hash *= 16777619;
+                    }
+                }
+                return hash & 0x7FFFFFFF;
+            }
+        }
+
+        /// <summary>Panel 的 DoubleBuffered 是 protected，用反射打开（否则自绘会闪）</summary>
+        private static void EnableDoubleBuffer(Control control)
+        {
+            if (control == null) return;
+
+            try
+            {
+                PropertyInfo property = typeof(Control).GetProperty(
+                    "DoubleBuffered", BindingFlags.Instance | BindingFlags.NonPublic);
+
+                if (property != null) property.SetValue(control, true, null);
+            }
+            catch
+            {
+                // 反射失败只影响流畅度，不影响功能
+            }
+        }
+
+        #endregion
+    }
+}
